@@ -4,6 +4,7 @@ import { dictionary } from "@/lib/i18n/dictionary";
 import { localizedPath, stripLocale, type Locale } from "@/lib/i18n/locale";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { LanguageSwitch, LanguageSwitchPlaceholder } from "@/components/LanguageSwitch";
 
 const links = [
   ["home", "/"],
@@ -26,7 +27,7 @@ function NavLinks({ pathname, locale }: { pathname: string | null; locale: Local
   return (
     <div className="mt-5">
       <nav className="container sans border-y border-[var(--rule)] py-3 text-center text-xs uppercase tracking-[0.14em]">
-        <div className="flex flex-wrap justify-center gap-x-8 gap-y-2">
+        <div className="flex flex-wrap items-center justify-center gap-x-8 gap-y-2">
           {links.map(([label, href]) => {
             const isActive = current !== null && (href === "/" ? current === "/" : current.startsWith(href));
             return (
@@ -40,6 +41,9 @@ function NavLinks({ pathname, locale }: { pathname: string | null; locale: Local
               </Link>
             );
           })}
+          <div data-language-switch className="md:border-l md:border-[var(--rule)] md:pl-8">
+            {pathname === null ? <LanguageSwitchPlaceholder locale={locale} /> : <LanguageSwitch locale={locale} />}
+          </div>
         </div>
       </nav>
     </div>

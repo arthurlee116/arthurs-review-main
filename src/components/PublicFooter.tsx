@@ -1,8 +1,6 @@
 import Link from "next/link";
-import { Suspense } from "react";
 import { dictionary } from "@/lib/i18n/dictionary";
 import { localizedPath, type Locale } from "@/lib/i18n/locale";
-import { LanguageSwitch } from "@/components/LanguageSwitch";
 
 export function PublicFooter({ locale = "zh" }: { locale?: Locale }) {
   const t = dictionary(locale);
@@ -26,7 +24,6 @@ export function PublicFooter({ locale = "zh" }: { locale?: Locale }) {
           <Link href={localizedPath("/about", locale)}>{t.about}</Link>
           {/* Plain <a>: a <Link> prefetches the XML route as RSC on every page view. */}
           <a href={localizedPath("/feed.xml", locale)}>RSS</a>
-          <div className="col-span-2 mt-2" data-language-switch><Suspense fallback={<span>{locale === "zh" ? "中文" : "English"}</span>}><LanguageSwitch locale={locale} /></Suspense></div>
         </nav>
       </div>
       <div className="border-t border-[var(--rule)]">

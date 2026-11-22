@@ -109,11 +109,11 @@ test("listing caps move the thirteenth article into Archive", async ({ page }) =
   await expect(page.getByRole("main").getByRole("link", { name: archivedTitle })).toBeVisible();
 });
 
-test("article without English body still offers the footer language switch", async ({ page }) => {
+test("article without English body still offers the header language switch", async ({ page }) => {
   await page.goto("/zh/commentary/short-note");
   await expect(page.locator("main [data-language-switch]")).toHaveCount(0);
-  // PPR can retain a hidden fallback footer alongside the resolved article.
-  await expect(page.locator("footer:visible [data-language-switch]").getByRole("button", { name: "English", exact: true })).toBeVisible();
+  // PPR can retain a hidden fallback nav alongside the resolved one.
+  await expect(page.locator("nav:visible [data-language-switch]").first().getByRole("button", { name: "English", exact: true })).toBeVisible();
 });
 
 test("article feedback stays out of the way and points readers to comments", async ({ page }) => {
