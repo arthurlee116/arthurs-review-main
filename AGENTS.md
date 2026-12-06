@@ -170,11 +170,11 @@ browser → haproxy (host :443, SNI routing, systemd unit) → Caddy (:8444) →
 
 See `deploy/docker-compose.yml` and `deploy/production.env.example`.
 
-SSH is post-quantum (see `deploy/README.md` § Post-quantum posture): humans use `ssh arthurs-review-vps` → Tailscale `100.111.28.8:2222`, ML-DSA keys, OpenSSH 10.6 built from source (rebuild on each OpenSSH release); CI uses public :22 with PQ key exchange and an RSA-4096 key. Public :22 rejects Ed25519/ECDSA keys.
+SSH is post-quantum (see `deploy/README.md` § Post-quantum posture): humans use `ssh arthurs-review-vps` → Tailscale `100.111.28.8:2222`, ML-DSA keys, OpenSSH 10.6 built from source (rebuild on each OpenSSH release); CI joins the tailnet as `tag:ci` (workload identity federation, `TS_OAUTH_CLIENT_ID` / `TS_AUDIENCE` repo variables) and uses `100.111.28.8:22` with PQ key exchange and an RSA-4096 key; the tailnet policy allows `tag:ci` only to `vps-kl:22`. Public :22 is closed; :22 rejects Ed25519/ECDSA keys. Break-glass access: hPanel → VPS → Web console (root password). VPS ufw allows UDP 41641 so Tailscale can go direct even when the Mac runs Cloudflare WARP.
 
 ```bash
-ssh root@72.60.195.46 'bash -s' < scripts/server-bootstrap.sh
-REMOTE=root@72.60.195.46 ./scripts/deploy.sh
+ssh arthurs-review-vps 'bash -s' < scripts/server-bootstrap.sh
+REMOTE=arthurs-review-vps ./scripts/deploy.sh
 ```
 
 Runtime data mounts at `/var/www/arthurs-review/data` (host) → `/data` (container).
@@ -187,7 +187,7 @@ Runtime data mounts at `/var/www/arthurs-review/data` (host) → `/data` (contai
 
 ### Optional repo variables
 
-`DEPLOY_HOST` (default `72.60.195.46`), `DEPLOY_REMOTE` (default `root@72.60.195.46`), `DEPLOY_APP_DIR` (default `/opt/arthurs-review`).
+`TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE` (required: Tailscale workload identity federation), `DEPLOY_HOST` (default `100.111.28.8`), `DEPLOY_REMOTE` (default `root@100.111.28.8`), `DEPLOY_APP_DIR` (default `/opt/arthurs-review`).
 
 ### Backups
 

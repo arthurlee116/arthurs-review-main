@@ -19,11 +19,23 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write # Tailscale workload identity federation
       packages: read
 
     steps:
       - name: Checkout current deployment tooling
         uses: actions/checkout@v6
+
+      - name: Join tailnet
+        # CI reaches the VPS only over Tailscale (public :22 is closed). Workload identity
+        # federation: no long-lived Tailscale secret is stored in this repo. Pinned by SHA
+        # because this action gets a network path to production.
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:ci
+          ping: 100.111.28.8
 
       - name: Prepare SSH
         env:
@@ -51,11 +63,11 @@ jobs:
             ssh-add ~/.ssh/deploy_key
           fi
 
-          DEPLOY_HOST="${DEPLOY_HOST:-72.60.195.46}"
-          if [ "$DEPLOY_HOST" = "72.60.195.46" ]; then
-            # 2026-12: sshd on :22 only serves this RSA-3072 host key (256-bit ECC retired after the
-            # NSA PQC advisory). Re-derive with: ssh-keygen -lf <(ssh-keyscan -t rsa 72.60.195.46)
-            printf '%s\n' '72.60.195.46 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDnUfXJBprW/YizY9zq1h+UxQIi2Or1YGMof4nbU1gHH305e6N1tyIFCwctHKyRzkneTkGN0N9b/Vtwj1TTlgboBkMZTxI11994Ko7RBKOdHYwd7XO7MR/o81Er94UjM3rIcrVxEJrrDRILfiZqPzAbviRMS1sL6EiaQ89ZYi4wxH8HovVJeSAbYR+ONfzXMMktmQF2OXygyuV/UzWmLYBqM0+M9wrgZD2RcZjQwwpJVeqgh2HLl9leBj/R60yamBhSwVAT7yB27xiSzWtvvcAgO3iG/DItlVWkIs6WWRSv8j07aRzDh1l4j2StomCo+8fjH9o1FPHe8+xVBkfscQjsZa/eSFGp2XQWqdgjawUbeH3kY9Ezw15Q/Jv7HqonreHq9xCCD47doMFQvSJ1wTnpm7TyaSqI2rvEorDFc+fNN589UE5lWu/GNteWOR93aysqCw1IeENKoK61O6QN3TKUj7L41FdUGQvMbZMSQh/OpeOiJSDHit6ySZ57Tmv7Kuk=' >> ~/.ssh/known_hosts
+          DEPLOY_HOST="${DEPLOY_HOST:-100.111.28.8}"
+          if [ "$DEPLOY_HOST" = "100.111.28.8" ]; then
+            # 2026-12: sshd on :22 (reached over Tailscale) only serves this RSA-3072 host key (256-bit ECC retired after the
+            # NSA PQC advisory). Re-derive with: ssh-keygen -lf <(ssh-keyscan -t rsa 100.111.28.8)
+            printf '%s\n' '100.111.28.8 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDnUfXJBprW/YizY9zq1h+UxQIi2Or1YGMof4nbU1gHH305e6N1tyIFCwctHKyRzkneTkGN0N9b/Vtwj1TTlgboBkMZTxI11994Ko7RBKOdHYwd7XO7MR/o81Er94UjM3rIcrVxEJrrDRILfiZqPzAbviRMS1sL6EiaQ89ZYi4wxH8HovVJeSAbYR+ONfzXMMktmQF2OXygyuV/UzWmLYBqM0+M9wrgZD2RcZjQwwpJVeqgh2HLl9leBj/R60yamBhSwVAT7yB27xiSzWtvvcAgO3iG/DItlVWkIs6WWRSv8j07aRzDh1l4j2StomCo+8fjH9o1FPHe8+xVBkfscQjsZa/eSFGp2XQWqdgjawUbeH3kY9Ezw15Q/Jv7HqonreHq9xCCD47doMFQvSJ1wTnpm7TyaSqI2rvEorDFc+fNN589UE5lWu/GNteWOR93aysqCw1IeENKoK61O6QN3TKUj7L41FdUGQvMbZMSQh/OpeOiJSDHit6ySZ57Tmv7Kuk=' >> ~/.ssh/known_hosts
           else
             ssh-keyscan -T 30 -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
           fi
@@ -68,6 +80,6 @@ jobs:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ROLLBACK_ONLY: "1"
         run: |
-          REMOTE="${REMOTE:-root@72.60.195.46}" \
+          REMOTE="${REMOTE:-root@100.111.28.8}" \
           APP_DIR="${APP_DIR:-/opt/arthurs-review}" \
           ./scripts/deploy.sh

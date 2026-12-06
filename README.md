@@ -53,8 +53,8 @@ CI runs no tests. `pnpm verify` (`scripts/verify-local.sh`) is also the `.githoo
 Production is designed for Docker Compose on the VPS behind Caddy:
 
 ```bash
-ssh root@72.60.195.46 'bash -s' < scripts/server-bootstrap.sh
-REMOTE=root@72.60.195.46 ./scripts/deploy.sh
+ssh arthurs-review-vps 'bash -s' < scripts/server-bootstrap.sh
+REMOTE=arthurs-review-vps ./scripts/deploy.sh
 ```
 
 Runtime data is mounted at `/var/www/arthurs-review/data` on the host and `/data` in the app container. Caddy serves `blog.leesaitool.com` with automatic HTTPS.

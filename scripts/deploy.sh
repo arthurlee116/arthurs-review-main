@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-REMOTE="${REMOTE:-root@72.60.195.46}"
+REMOTE="${REMOTE:-root@100.111.28.8}"
 APP_DIR="${APP_DIR:-/opt/arthurs-review}"
 APP_IMAGE="${APP_IMAGE:-}"
 SEMANTIC_IMAGE="${SEMANTIC_IMAGE:-}"
