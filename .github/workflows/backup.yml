@@ -112,11 +112,29 @@ jobs:
           retry_network scp "$REMOTE:$BACKUP_PATH" production-backup.tar.gz
           scripts/verify-backup.sh production-backup.tar.gz
 
+      - name: Encrypt backup to the post-quantum age recipient
+        env:
+          AGE_VERSION: v1.4.0
+          AGE_SHA256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+          # Refuse classical (X25519/SSH) recipients outright.
+          AGE_PQC_REQUIRED: "1"
+        run: |
+          # Artifacts live on GitHub for 14 days; only ciphertext leaves the runner.
+          # Recipient is hybrid ML-KEM-768+X25519 (age1pq1…); the identity is only in
+          # Arthur's Mac Keychain (service "arthurs-review-backup-age"), see README.
+          curl -fsSLo age.tar.gz "https://github.com/FiloSottile/age/releases/download/${AGE_VERSION}/age-${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_SHA256}  age.tar.gz" | sha256sum -c -
+          tar xzf age.tar.gz
+          ./age/age -R deploy/backup-age-recipient.txt -o production-backup.tar.gz.age production-backup.tar.gz
+          ./age/age-inspect production-backup.tar.gz.age | grep -q 'mlkem768x25519'
+          ./age/age-inspect production-backup.tar.gz.age | grep -q 'This file uses post-quantum encryption'
+          shred -u production-backup.tar.gz
+
       - name: Store off-site backup
         uses: actions/upload-artifact@v7
         with:
           name: arthurs-review-production-${{ github.run_id }}
-          path: production-backup.tar.gz
+          path: production-backup.tar.gz.age
           if-no-files-found: error
           # 14 days ≈ 1.3GB of artifacts; 30 days overran the account's
           # artifact storage quota (backup run 32704963176 failed on upload).

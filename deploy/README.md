@@ -8,7 +8,7 @@ Internet :443 -> HAProxy TCP/SNI
   blog.leesaitool.com        -> Caddy 127.0.0.1:8444 -> app:3000
   studio.blog.leesaitool.com -> Caddy 127.0.0.1:8444 -> app:3000
   www.bing.com / default     -> Xray 127.0.0.1:9443
-Internet :443/udp -> hysteria-final
+Internet :443/udp -> closed (hysteria-final retired 2026-12-06)
 ```
 
 HAProxy sends PROXY v2 only to Caddy. Caddy accepts it solely through its loopback-published port and overwrites upstream client-IP headers from the resulting peer address. The Xray backends do not receive PROXY protocol.
@@ -42,7 +42,10 @@ After the December 2026 NSA advisory (256-bit elliptic curves suspect; ML-KEM/ML
 - **Public TLS**: Caddy's global `key_type p384` (Let's Encrypt chain YE1 → Root YE → ISRG Root X2 is P-384 throughout). The blog still accepts classical key exchange for old browsers; studio is `x25519mlkem768` only. Changing `key_type` does not touch an existing certificate: move `/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/<host>` aside and restart Caddy to reissue.
 - **Human SSH**: `sshd-pq.service`, OpenSSH 10.6p2 built from source into `/opt/openssh-10.6p2` (config `/etc/ssh-pq/sshd_config`, source and verified tarball in `/usr/local/src/openssh`). Port 2222, ufw-allowed on `tailscale0` only. Host key, user keys and CA signatures are `ssh-mldsa44-ed25519`; key exchange is `mlkem768x25519-sha256` only. Ubuntu does not patch this build: when OpenSSH ships a release, rebuild it (verify the SHA-256 from the release notes and Damien Miller's GPG signature), `make install-nokeys`, `systemctl restart sshd-pq`.
 - **CI SSH**: the distro `ssh.service` on public :22, restricted by `/etc/ssh/sshd_config.d/10-post-quantum.conf` to PQ key exchange (`mlkem768x25519`/`sntrup761x25519`), the RSA-3072 host key, and RSA user keys of at least 3072 bits. GitHub runners ship OpenSSH 9.6, which has no ML-DSA, so `DEPLOY_SSH_PRIVATE_KEY` is RSA-4096. The workflows pin the RSA host key. Move CI to an ML-DSA key once runners carry OpenSSH 10.6+.
-- **Not covered**: Tailscale (WireGuard, Curve25519) and Xray Reality/Hysteria still use classical key agreement. Treat Tailscale as reachability, not a security layer; SSH inside it carries its own PQ key exchange.
+- **Xray Reality** (`xray-443.service`, Xray 26.11.9 from the official release, SHA-256 checked; the old binary is `/usr/local/bin/xray-26.3.27`): the core rejects ClientHellos without an `X25519MLKEM768` key share, and VLESS Encryption (`mlkem768x25519plus`, ML-KEM-768 server authentication) runs inside Reality, so both key agreement and server authentication are post-quantum. Clients need ML-KEM in their ClientHello (mihomo: `support-x25519mlkem768: true`) and VLESS Encryption (mihomo, Xray-core clients, Hiddify 5.x). Shadowrocket and upstream sing-box were reported failing against Xray ≥26.9.8. Reality's ML-DSA-65 (`mldsa65Seed`) is off: it needs a target with an RSA certificate, and `www.bing.com` serves ECDSA. Credentials were rotated with the upgrade. The config is `root:nogroup 0640` because the unit runs as `nobody`.
+- **Hysteria**: retired 2026-12-06 (its certificate had expired on 2026-06-29 and no client had connected for weeks). `hysteria-final.service` is disabled, UDP 443 is closed, the files are archived in `/root/hysteria-retired-20261206.tgz`.
+- **Off-site backups**: `backup.yml` encrypts each archive with age 1.4 to the hybrid ML-KEM-768+X25519 recipient in `deploy/backup-age-recipient.txt` before upload; GitHub only ever holds ciphertext. The identity is only in Arthur's Mac Keychain (generic password `arthurs-review-backup-age`); keep an offline copy, or the artifacts are unrecoverable. Decrypt: `age -d -i <(security find-generic-password -s arthurs-review-backup-age -w) -o backup.tar.gz production-backup.tar.gz.age`. The VPS's own 30-day backups stay unencrypted on its disk.
+- **Not covered**: Tailscale (WireGuard Noise IK, Curve25519) has no post-quantum mode and no pre-shared-key option. Treat it as reachability, not a security layer: SSH inside it carries its own ML-KEM key exchange and ML-DSA authentication.
 
 ## Immutable releases and rollback
 
