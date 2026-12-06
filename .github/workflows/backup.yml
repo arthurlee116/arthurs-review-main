@@ -117,7 +117,7 @@ jobs:
           AGE_VERSION: v1.4.0
           AGE_SHA256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
           # Refuse classical (X25519/SSH) recipients outright.
-          AGE_PQC_REQUIRED: "1"
+          AGE_PQC_REQUIRED: "YES"
         run: |
           # Artifacts live on GitHub for 14 days; only ciphertext leaves the runner.
           # Recipient is hybrid ML-KEM-768+X25519 (age1pq1…); the identity is only in
