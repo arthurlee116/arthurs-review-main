@@ -1,4 +1,8 @@
 {
+  # Certificate keys: P-384, not the P-256 default. NSA's Dec 2026 advisory names
+  # P-384/RSA-3072 as the interim until WebPKI issues ML-DSA certificates.
+  key_type p384
+
   servers :443 {
     # No HTTP/3: mainland carriers throttle UDP to this IP (Hysteria owns UDP 443),
     # and QUIC's userspace CUBIC ignores the kernel's BBR. TCP+BBR measured 5-10x faster.
@@ -49,6 +53,8 @@ blog.leesaitool.com {
 
 studio.blog.leesaitool.com {
   tls {
+    # Post-quantum hybrid key exchange only: no X25519- or P-256-only handshakes.
+    curves x25519mlkem768
     client_auth {
       mode require_and_verify
       trust_pool file {

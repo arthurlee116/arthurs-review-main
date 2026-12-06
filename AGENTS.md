@@ -170,6 +170,8 @@ browser → haproxy (host :443, SNI routing, systemd unit) → Caddy (:8444) →
 
 See `deploy/docker-compose.yml` and `deploy/production.env.example`.
 
+SSH is post-quantum (see `deploy/README.md` § Post-quantum posture): humans use `ssh arthurs-review-vps` → Tailscale `100.111.28.8:2222`, ML-DSA keys, OpenSSH 10.6 built from source (rebuild on each OpenSSH release); CI uses public :22 with PQ key exchange and an RSA-4096 key. Public :22 rejects Ed25519/ECDSA keys.
+
 ```bash
 ssh root@72.60.195.46 'bash -s' < scripts/server-bootstrap.sh
 REMOTE=root@72.60.195.46 ./scripts/deploy.sh

@@ -29,9 +29,20 @@ The canonical HAProxy configuration is `deploy/haproxy.cfg`; `scripts/install-ha
 
 `https://studio.blog.leesaitool.com` requires a client certificate signed by `deploy/studio-client-ca.pem` before Caddy forwards any HTTP request. The public host returns `404` for both `/studio` and `/studio/*`, so the password form is not exposed there.
 
-The committed PEM contains only the public CA certificate. The CA private key and the `Arthur Blog Studio Mac` client private key live only in Arthur's Login Keychain, are marked non-extractable, and must never be copied to the VPS, the repository, GitHub Secrets, or a backup archive. Caddy receives only the public CA through a read-only bind mount.
+The CA and client identity are ECDSA P-384 (`Arthur Blog Studio Client CA P-384` / `Arthur Blog Studio Mac P-384`, rotated 2026-12-06 off P-256 after the NSA's post-quantum advisory). Studio also accepts only the `x25519mlkem768` hybrid key exchange; browsers without ML-KEM cannot open it.
+
+The committed PEM contains only the public CA certificate. The CA private key and the `Arthur Blog Studio Mac P-384` client private key live only in Arthur's Login Keychain, are marked non-extractable, and must never be copied to the VPS, the repository, GitHub Secrets, or a backup archive. Caddy receives only the public CA through a read-only bind mount.
 
 The client certificate is valid for 825 days. Rotate before expiry by creating a new CA and client identity on the Mac, replacing the public PEM, deploying it, verifying the new identity, and only then deleting the old Keychain identities. If the Mac is lost or compromised, replace the entire CA and client pair; no server-side private material needs recovery.
+
+## Post-quantum posture (2026-12)
+
+After the December 2026 NSA advisory (256-bit elliptic curves suspect; ML-KEM/ML-DSA, with RSA-3072/P-384 as interim), the VPS keeps no 256-bit ECC on any path we control:
+
+- **Public TLS**: Caddy's global `key_type p384` (Let's Encrypt chain YE1 → Root YE → ISRG Root X2 is P-384 throughout). The blog still accepts classical key exchange for old browsers; studio is `x25519mlkem768` only. Changing `key_type` does not touch an existing certificate: move `/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/<host>` aside and restart Caddy to reissue.
+- **Human SSH**: `sshd-pq.service`, OpenSSH 10.6p2 built from source into `/opt/openssh-10.6p2` (config `/etc/ssh-pq/sshd_config`, source and verified tarball in `/usr/local/src/openssh`). Port 2222, ufw-allowed on `tailscale0` only. Host key, user keys and CA signatures are `ssh-mldsa44-ed25519`; key exchange is `mlkem768x25519-sha256` only. Ubuntu does not patch this build: when OpenSSH ships a release, rebuild it (verify the SHA-256 from the release notes and Damien Miller's GPG signature), `make install-nokeys`, `systemctl restart sshd-pq`.
+- **CI SSH**: the distro `ssh.service` on public :22, restricted by `/etc/ssh/sshd_config.d/10-post-quantum.conf` to PQ key exchange (`mlkem768x25519`/`sntrup761x25519`), the RSA-3072 host key, and RSA user keys of at least 3072 bits. GitHub runners ship OpenSSH 9.6, which has no ML-DSA, so `DEPLOY_SSH_PRIVATE_KEY` is RSA-4096. The workflows pin the RSA host key. Move CI to an ML-DSA key once runners carry OpenSSH 10.6+.
+- **Not covered**: Tailscale (WireGuard, Curve25519) and Xray Reality/Hysteria still use classical key agreement. Treat Tailscale as reachability, not a security layer; SSH inside it carries its own PQ key exchange.
 
 ## Immutable releases and rollback
 
