@@ -27,7 +27,9 @@ describe("SEO and discovery metadata", () => {
   it("builds robots.txt from the production SITE_URL", async () => {
     const robots = await import("@/app/robots");
 
-    expect((await robots.default()).sitemap).toBe("https://blog.leesaitool.com/sitemap.xml");
+    const result = await robots.default();
+    expect(result.sitemap).toBe("https://blog.leesaitool.com/sitemap.xml");
+    expect(JSON.stringify(result.rules)).not.toContain("studio");
   });
 
   it("generates article metadata from the stored article SEO fields", async () => {

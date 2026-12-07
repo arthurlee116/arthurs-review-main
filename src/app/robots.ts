@@ -7,8 +7,9 @@ export default async function robots(): Promise<MetadataRoute.Robots> {
   return {
     rules: {
       userAgent: "*",
+      // No /studio/ entry: the main host 404s it and the admin lives on a separate mTLS host,
+      // so listing the path here would only advertise it.
       allow: "/",
-      disallow: "/studio/",
     },
     sitemap: absoluteUrl("/sitemap.xml"),
   };
