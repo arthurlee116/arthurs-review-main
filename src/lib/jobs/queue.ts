@@ -7,8 +7,7 @@ export type JobType =
   | "proof.ots_upgrade_verify"
   | "proof.wayback_capture"
   | "cache.invalidate"
-  | "translation.article"
-  | "search.embed";
+  | "translation.article";
 
 export type JobStatus = "queued" | "running" | "succeeded" | "dead";
 

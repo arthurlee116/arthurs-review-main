@@ -8,7 +8,7 @@ import {
   publicArticleProofsTag,
   publicArticleTag,
 } from "@/lib/services/public-cache-tags";
-import { enqueueJob, requeueJob } from "./queue";
+import { enqueueJob } from "./queue";
 
 export type PublicArticlePath = { category: CategoryId; slug: string };
 
@@ -61,37 +61,6 @@ export function enqueuePublishedRevisionJobs(
     },
     db,
   );
-
-  const semanticJob = enqueueJob(
-    {
-      type: "search.embed",
-      payload: {
-        articleId: article.id,
-        revisionId: article.revisionId,
-      },
-      dedupeKey: `article:${article.id}:revision:${article.revisionId}`,
-      maxAttempts: 12,
-      now: new Date(article.updatedAt),
-    },
-    db,
-  );
-  if (semanticJob.status !== "queued" && semanticJob.status !== "running") {
-    const indexed = db
-      .prepare("select 1 from article_embedding_chunks where article_id = ? and revision_id = ? limit 1")
-      .get(article.id, article.revisionId);
-    if (!indexed) {
-      requeueJob(
-        {
-          type: "search.embed",
-          payload: { articleId: article.id, revisionId: article.revisionId },
-          dedupeKey: `article:${article.id}:revision:${article.revisionId}`,
-          maxAttempts: 12,
-          now: new Date(article.updatedAt),
-        },
-        db,
-      );
-    }
-  }
 
   return enqueueCacheInvalidation(
     {

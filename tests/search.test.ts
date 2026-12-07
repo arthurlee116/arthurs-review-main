@@ -31,8 +31,14 @@ describe("keyword search", () => {
   it("builds contiguous Chinese text as strict FTS phrases", async () => {
     const { buildFtsQuery } = await import("@/lib/services/search");
 
-    expect(buildFtsQuery("资本主义的坏处")).toBe('"资 本 主 义 的 坏 处"');
-    expect(buildFtsQuery("资本主义 坏处")).toBe('"资 本 主 义" "坏 处"');
+    expect(buildFtsQuery("城市的旁观者")).toBe('"城 市 的 旁 观 者"');
+    expect(buildFtsQuery("城市 旁观者")).toBe('"城 市" AND "旁 观 者"');
+    expect(buildFtsQuery("理性 道德")).toBe('("理 性" OR "reason" OR "rationality") AND ("道 德" OR "morality")');
+    // Synonym groups add alternates, swapped inside the Han run.
+    expect(buildFtsQuery("资本主义的坏处")).toBe('("资 本 主 义 的 坏 处" OR "capitalism 的 坏 处")');
+    expect(buildFtsQuery("AI")).toBe('("AI" OR "人 工 智 能" OR "artificial intelligence")');
+    // Latin words of 3+ characters are prefix matches; shorter ones are exact.
+    expect(buildFtsQuery("glob ox")).toBe('"glob"* AND "ox"');
   });
 
   it("bounds raw Unicode input and FTS prefix tokens on the server", async () => {
@@ -42,7 +48,9 @@ describe("keyword search", () => {
 
     expect(Array.from(normalized)).toHaveLength(MAX_SEARCH_CODE_POINTS);
     const fts = buildFtsQuery(Array.from({ length: MAX_SEARCH_TOKENS + 8 }, (_, index) => `t${index}`).join(" "));
-    expect(fts.split(" ")).toHaveLength(MAX_SEARCH_TOKENS);
+    const clauses = fts.split(" AND ");
+    expect(clauses).toHaveLength(MAX_SEARCH_TOKENS);
+    expect(clauses.every((clause) => /^"t\d+"\*?$/.test(clause))).toBe(true);
     expect(fts).not.toContain(`t${MAX_SEARCH_TOKENS}`);
   });
 
@@ -320,5 +328,117 @@ describe("keyword search", () => {
     const tagQueries = prepare.mock.calls.filter(([sql]) => String(sql).includes("join article_revision_tags"));
     expect(tagQueries).toHaveLength(1);
     prepare.mockRestore();
+  });
+});
+
+describe("ranked keyword search", () => {
+  async function publish(overrides: Parameters<typeof articleInput>[0]) {
+    const { createArticle, publishArticle } = await import("@/lib/services/articles");
+    return publishArticle(createArticle(articleInput(overrides)).id);
+  }
+
+  beforeEach(async () => {
+    const { migrate } = await import("@/lib/db/migrate");
+    migrate();
+  });
+
+  it("ranks a title hit above repeated body mentions", async () => {
+    await publish({ titleZh: "随笔", slug: "body-only", bodyZh: "灯塔 灯塔 灯塔 灯塔 灯塔，海边的灯塔。" });
+    await publish({ titleZh: "灯塔", slug: "title-hit", bodyZh: "一首短诗。" });
+
+    expect(searchArticles("灯塔").map((article) => article.slug)).toEqual(["title-hit", "body-only"]);
+  });
+
+  it("falls back to every word in any order, then to any word", async () => {
+    const { searchArticleResults } = await import("@/lib/services/search");
+    await publish({ titleZh: "机器学习的边界", slug: "ml", bodyZh: "机器学习能做什么。" });
+    await publish({ titleZh: "海边", slug: "sea", bodyZh: "看海的一天。" });
+
+    await publish({ titleZh: "学习机器", slug: "exact-phrase", bodyZh: "一个词。" });
+    const reordered = searchArticleResults("学习机器");
+    expect(reordered.match).toBe("exact");
+    expect(reordered.results.map((result) => result.article.slug)).toEqual(["exact-phrase", "ml"]);
+    expect(reordered.results[1]!.excerptParts.filter((part) => part.highlighted).map((part) => part.text)).toEqual(
+      expect.arrayContaining(["机器", "学习"]),
+    );
+
+    const partial = searchArticleResults("机器学习 火星殖民");
+    expect(partial.match).toBe("partial");
+    expect(partial.results.map((result) => result.article.slug).sort()).toEqual(["exact-phrase", "ml"]);
+    expect(searchArticleResults("火星殖民")).toMatchObject({ total: 0, match: null });
+
+    expect(searchArticleResults("机器学习").match).toBe("exact");
+  });
+
+  it("matches synonyms across Chinese and English", async () => {
+    await publish({ titleZh: "人工智能的限制", slug: "zh-ai", bodyZh: "人工智能并不神秘。" });
+    await publish({ titleZh: "在AI下人类的未来", slug: "mixed-ai", bodyZh: "AI 会改变工作。" });
+
+    expect(searchArticles("AI").map((article) => article.slug).sort()).toEqual(["mixed-ai", "zh-ai"]);
+    expect(searchArticles("人工智能").map((article) => article.slug).sort()).toEqual(["mixed-ai", "zh-ai"]);
+    expect(searchArticles("人工智能下人类").map((article) => article.slug)).toEqual(["mixed-ai"]);
+  });
+
+  it("accepts several synonym-expanded terms and boosts titles matched through a synonym", async () => {
+    await publish({ titleZh: "道德与理性", slug: "morality", bodyZh: "道德和理性的关系。" });
+    await publish({ titleZh: "杂谈", slug: "chatter", bodyZh: "理性 道德 理性 道德 理性 道德，morality and reason." });
+
+    // The exact phrase hit comes first; the title with the words reordered follows.
+    expect(searchArticles("理性道德").map((article) => article.slug)).toEqual(["chatter", "morality"]);
+    expect(searchArticles("morality").map((article) => article.slug)).toEqual(["morality", "chatter"]);
+  });
+
+  it("stems English words and ignores diacritics", async () => {
+    await publish({
+      titleZh: "加利西亚",
+      titleEn: "Walking in A Coruña",
+      slug: "coruna",
+      excerptEn: "Notes from the coast.",
+      bodyEn: "We searched the old town for the lighthouse.",
+    });
+
+    expect(searchArticles("searching").map((article) => article.slug)).toEqual(["coruna"]);
+    expect(searchArticles("coruna").map((article) => article.slug)).toEqual(["coruna"]);
+  });
+
+  it("filters by category and tag, with or without text", async () => {
+    const { createTag } = await import("@/lib/services/tags");
+    const tag = createTag("Galicia");
+    await publish({ titleZh: "灯塔日记", slug: "life-lighthouse", category: "life", bodyZh: "灯塔", tagIds: [tag.id] });
+    await publish({ titleZh: "灯塔评论", slug: "commentary-lighthouse", category: "commentary", bodyZh: "灯塔" });
+
+    expect(searchArticles("cat:life").map((article) => article.slug)).toEqual(["life-lighthouse"]);
+    expect(searchArticles("灯塔 分类：时事评论").map((article) => article.slug)).toEqual(["commentary-lighthouse"]);
+    expect(searchArticles("灯塔 tag:galicia").map((article) => article.slug)).toEqual(["life-lighthouse"]);
+    // An unknown category is searched as text rather than filtering everything out.
+    expect(searchArticles("cat:灯塔").map((article) => article.slug).sort()).toEqual(["commentary-lighthouse", "life-lighthouse"]);
+  });
+
+  it("suggests a correction for a misspelled Latin word that has results", async () => {
+    const { searchArticleResults } = await import("@/lib/services/search");
+    await publish({ titleZh: "灯塔", titleEn: "Lighthouse", slug: "lighthouse", excerptEn: "A poem.", bodyEn: "The lighthouse keeps watch." });
+
+    const page = searchArticleResults("lighthuose");
+    expect(page.total).toBe(0);
+    expect(page.suggestion).toBe("lighthouse");
+    expect(searchArticleResults("灯塔").suggestion).toBeNull();
+    expect(searchArticleResults("zzzzqqqq").suggestion).toBeNull();
+  });
+
+  it("starts the excerpt at the passage where the matched terms cluster", async () => {
+    const { searchArticleResults } = await import("@/lib/services/search");
+    const filler = "无关的铺垫文字。".repeat(60);
+    await publish({
+      titleZh: "长文",
+      slug: "long-read",
+      excerptZh: "摘要",
+      bodyZh: `开头只提一次机器。${filler}这里机器学习和学习机器都出现了，机器与学习密集出现。${filler}`,
+    });
+
+    const [result] = searchArticleResults("机器 学习").results;
+    const excerpt = result!.excerptParts.map((part) => part.text).join("");
+    expect(excerpt.startsWith("…")).toBe(true);
+    expect(excerpt).toContain("机器学习和学习机器");
+    expect(excerpt).not.toContain("开头只提一次");
   });
 });

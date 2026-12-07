@@ -35,8 +35,8 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - **Runtime**: Node 26 (`.nvmrc` / `.node-version`), pnpm 10.28.1
 - **Framework**: Next.js 16 (exact pin in `package.json`), React 19, React Compiler on, typed routes, native TS CLI (`experimental.useTypeScriptCli`)
 - **Database**: better-sqlite3, migrations in `src/lib/db/migrations/` (numbered SQL, schema version = file count)
-- **Semantic search**: optional Python ONNX service (`semantic/`), wired via `SEMANTIC_SEARCH_URL`. App falls back to FTS5 when absent.
-- **Jobs**: durable SQLite-based queue, worker via `pnpm jobs:work`. Job types: `proof.create`, `proof.ots_upgrade_verify`, `proof.wayback_capture`, `cache.invalidate`, `translation.article`, `search.embed`.
+- **Search**: SQLite FTS5 only (porter tokenizer, weighted bm25), in-process. exact-phrase hits, then all-words-in-any-order hits; any-word matches only when both are empty; synonyms in `src/lib/search/synonyms.ts`; `cat:`/`tag:` filters; Latin spelling suggestions. The old semantic sidecar was retired in migration 014.
+- **Jobs**: durable SQLite-based queue, worker via `pnpm jobs:work`. Job types: `proof.create`, `proof.ots_upgrade_verify`, `proof.wayback_capture`, `cache.invalidate`, `translation.article`.
 - **Deployment**: Docker Compose behind Caddy on a VPS. Pushes to `main` deploy via GitHub Actions.
 
 ## Setup
@@ -64,9 +64,6 @@ Generate the admin password hash with `pnpm hash-password` (interactive, scrypt)
 | Var | Purpose |
 |---|---|
 | `WORKER_REVALIDATE_SECRET` | Worker revalidation endpoint auth |
-| `SEMANTIC_SEARCH_URL` | Semantic search service (e.g. `http://semantic:8090`) |
-| `SEMANTIC_SEARCH_MODEL_ID` / `SEMANTIC_SEARCH_MODEL_REVISION` / `SEMANTIC_SEARCH_DIMENSION` | Locked model config |
-| `SEMANTIC_RERANK_ENABLED` | Enable reranker (default `1`) |
 | `OTS_CLI_PATH` | Opentimestamps CLI path |
 | `WAYBACK_ACCESS_KEY` / `WAYBACK_SECRET_KEY` | Internet Archive Wayback Machine |
 | `LOGIN_RATE_LIMIT_MAX` | Default 8 |
@@ -84,7 +81,7 @@ pnpm typecheck      # tsc --noEmit (alias for lint:ts)
 pnpm test           # vitest unit tests (jsdom, @/ alias, globals)
 pnpm test:watch     # vitest watch
 pnpm test:e2e       # playwright e2e (starts its own dev server + worker)
-pnpm verify         # full local gate: lint/unit/pytest + production images + Playwright
+pnpm verify         # full local gate: lint/unit + production images + Playwright
 pnpm jobs:work      # durable jobs worker
 pnpm db:migrate     # run migrations
 pnpm seed           # seed the database
@@ -92,15 +89,11 @@ pnpm hash-password  # generate admin password hash
 pnpm backup:database # create SQLite snapshot
 pnpm proofs:backfill # backfill publication proofs
 pnpm proof:replay <id> # advance one stuck proof (ots+wayback) to done; --list to see unfinished ones
-pnpm search:backfill # backfill semantic search vectors
-pnpm search:benchmark:index # index the benchmark corpus
-pnpm search:benchmark # run semantic search benchmark
-pnpm search:benchmark:stress # generate a stress corpus
 ```
 
 ### Verification order
 
-`pnpm lint` → `pnpm test` → `pnpm build`. **CI runs no tests** — `pnpm verify` (`scripts/verify-local.sh`, also the `.githooks/pre-push` gate for `main`) runs lint + vitest + `pytest semantic/tests` in parallel with Apple `container` image builds, then starts semantic + app + worker from the production image and runs Playwright against it. `--skip-e2e` for the fast half, `--keep` to leave the stack up, `SKIP_VERIFY=1 git push` to bypass. The worker runs inside the app container because each Apple container is its own VM and SQLite locking does not work across VMs.
+`pnpm lint` → `pnpm test` → `pnpm build`. **CI runs no tests** — `pnpm verify` (`scripts/verify-local.sh`, also the `.githooks/pre-push` gate for `main`) runs lint + vitest in parallel with Apple `container` image builds, then starts app + worker from the production image and runs Playwright against it. `--skip-e2e` for the fast half, `--keep` to leave the stack up, `SKIP_VERIFY=1 git push` to bypass. The worker runs inside the app container because each Apple container is its own VM and SQLite locking does not work across VMs.
 
 ### Changes land with their check attached
 
@@ -129,13 +122,11 @@ Playwright single test: `pnpm exec playwright test e2e/studio.spec.ts -g "studio
 
 - **Vitest** (`tests/`): jsdom environment, `pool: "vmThreads"`, `@/` alias, global `vi`/`expect`. Setup mocks `next/font/local`, `next/cache`, `next/server` and polyfills `ReadableStream` (the vmThreads sandbox doesn't provide it; `next/og` needs it). Test factories in `src/test/factories.ts`.
 - **Playwright** (`e2e/`): 2 projects (chromium, mobile Pixel 7). Sequential, 1 worker. `pnpm test:e2e` runs `scripts/run-e2e.sh`, which sets the wall of env vars — do not try to split it. The Playwright config auto-starts the dev server via `scripts/start-e2e-server.sh` (seeds + `next dev` + `jobs:work`) unless `PLAYWRIGHT_BASE_URL` is set.
-- **Python pytest** (`semantic/tests`): tests the semantic search service. Install with `pip install -e "./semantic[test]"`.
 
 ### E2E test quirks
 
 - `scripts/run-e2e.sh` points `DATA_DIR` at a fresh `mktemp` dir; the Playwright webServer (`scripts/start-e2e-server.sh`) seeds it before `next dev`.
 - `E2E_ADMIN_PASSWORD` defaults to `admin-password` (matches the hash in `scripts/run-e2e.sh`).
-- `E2E_EXPECT_SEMANTIC=1` enables the semantic search test (requires the locked real model).
 - `E2E_EXPECTED_COMMIT` and `E2E_EXPECTED_DIGEST` are checked by the version test.
 
 ## Architecture notes
@@ -143,7 +134,7 @@ Playwright single test: `pnpm exec playwright test e2e/studio.spec.ts -g "studio
 - `src/app/` — Next.js App Router. Public pages at top level; `/studio/(protected)/` requires admin auth via `requireAdmin()`.
 - `src/lib/db/` — `getDb()` is a singleton with `foreign_keys = ON`. Migrations run via `tsx src/lib/db/migrate.ts`.
 - `src/lib/jobs/` — `runWorker()` polls `runNextJob()`, dispatches to handlers. `enqueuePublishedRevisionJobs()` in `src/lib/jobs/outbox.ts` is the main enqueue point (called from article service on publish).
-- `src/lib/semantic/` — client + indexing. `createSemanticSearchClient()` is used by the search service and backfill scripts.
+- `src/lib/search/` — query parsing and tiers (`query.ts`), synonyms, spelling suggestions. `src/lib/services/search.ts` runs the FTS5 queries, ranking (title hit → weighted bm25 × small recency boost) and excerpts. FTS DDL and bm25 weights live in `src/lib/db/fts.ts`; the Chinese all-words tier relies on Node's full-ICU `Intl.Segmenter` (checked by `pnpm verify`).
 - `src/lib/env.ts` — all env parsing via Zod. `getReleaseMetadata()` validates `BUILD_COMMIT_SHA` / `DEPLOY_COMMIT_SHA` / `IMAGE_DIGEST` against strict patterns.
 - `src/lib/content/` — Markdown body rendering with react-markdown, rehype-sanitize, remark-gfm.
 - `src/app/og/` — dynamic social card image generation.
@@ -152,7 +143,7 @@ Playwright single test: `pnpm exec playwright test e2e/studio.spec.ts -g "studio
 - `src/app/internal/revalidate/` — worker revalidation endpoint (auth via `WORKER_REVALIDATE_SECRET`).
 - `src/app/proofs/` — OpenTimestamps publication proofs (requires `OTS_CLI_PATH`). Failed proofs land in the `publication_proofs` table; `pnpm proof:replay <id>` re-drives one, `--list` shows unfinished ones.
 - `src/app/feed.xml/` — RSS feed route.
-- Images: `docker/base.Dockerfile` (libvips, runtime libs, pnpm, OTS) and `semantic.Dockerfile` are tagged by content hash (`scripts/image-tags.sh`) and only rebuilt when their inputs change. Keep the self-built libvips: sharp's prebuilt binaries can never decode iPhone HEIC (HEVC is patent-encumbered), and the `Dockerfile` swap fails the build if sharp isn't using it.
+- Images: `docker/base.Dockerfile` (libvips, runtime libs, pnpm, OTS) is tagged by content hash (`scripts/image-tags.sh`) and only rebuilt when it changes. Keep the self-built libvips: sharp's prebuilt binaries can never decode iPhone HEIC (HEVC is patent-encumbered), and the `Dockerfile` swap fails the build if sharp isn't using it.
 
 ## Deployment
 

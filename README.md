@@ -41,7 +41,7 @@ official script downloaded through an accessible connection.
 ## Verification
 
 ```bash
-pnpm verify          # the gate: lint + unit + pytest + Playwright against locally built production images
+pnpm verify          # the gate: lint + unit + Playwright against locally built production images
 pnpm verify --skip-e2e
 pnpm test:e2e        # Playwright against `next dev` instead of the production image
 ```

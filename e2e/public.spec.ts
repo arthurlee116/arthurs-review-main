@@ -187,9 +187,18 @@ test("search returns matching published article", async ({ page }) => {
   await expect(page.getByRole("link", { name: /城市/ })).toBeVisible();
 });
 
-test("semantic search finds a published article without an FTS match", async ({ page }) => {
-  test.skip(process.env.E2E_EXPECT_SEMANTIC !== "1", "requires the locked real model and completed embeddings");
+test("search relaxes word order, marks partial matches, and suggests spellings", async ({ page }) => {
+  await page.goto(`/zh/search?q=${encodeURIComponent("旁观者城市")}`);
+  await expect(page.getByRole("link", { name: "一座城市如何把人训练成旁观者" })).toBeVisible();
+  await expect(page.getByTestId("search-partial")).toHaveCount(0);
 
-  await page.goto(`/zh/search?q=${encodeURIComponent("群居生活如何把袖手旁观塑造成得体行为")}`);
+  await page.goto(`/zh/search?q=${encodeURIComponent("旁观者 火星殖民")}`);
+  await expect(page.getByTestId("search-partial")).toBeVisible();
+  await expect(page.getByRole("link", { name: "一座城市如何把人训练成旁观者" })).toBeVisible();
+
+  await page.goto("/zh/search?q=subwya");
+  await expect(page.getByText("没有找到匹配的文章。")).toBeVisible();
+  await page.getByTestId("search-suggestion").getByRole("link", { name: "subway" }).click();
+  await expect(page).toHaveURL(/q=subway/);
   await expect(page.getByRole("link", { name: "一座城市如何把人训练成旁观者" })).toBeVisible();
 });

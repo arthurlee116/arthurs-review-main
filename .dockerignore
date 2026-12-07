@@ -29,9 +29,6 @@ docs
 tests
 e2e
 docker
-semantic/tests
-semantic/.venv
-semantic/*.egg-info
 **/__pycache__
 *.md
 !README.md

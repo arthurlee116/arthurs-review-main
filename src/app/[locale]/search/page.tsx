@@ -6,7 +6,9 @@ import { SearchBox } from "@/components/SearchBox";
 import { SearchPagination } from "@/components/SearchPagination";
 import { SearchResultCard } from "@/components/SearchResultCard";
 import { parsePageParam } from "@/lib/pagination";
-import { searchArticleResultsHybrid } from "@/lib/services/search";
+import { searchArticleResults } from "@/lib/services/search";
+import Link from "next/link";
+import { localizedPath } from "@/lib/i18n/locale";
 import { PublicShell } from "@/app/_publicShell";
 import { publicPageMetadata } from "@/lib/metadata";
 
@@ -22,14 +24,32 @@ export async function generateMetadata() {
 
 export async function SearchResults({ searchParams, locale = "zh" }: { searchParams: Promise<{ q?: string; page?: string }>; locale?: Locale }) {
   const { q = "", page } = await searchParams;
-  const resultPage = await searchArticleResultsHybrid(q, { locale, page: parsePageParam(page) });
+  const resultPage = searchArticleResults(q, { locale, page: parsePageParam(page) });
+  const text = dictionary(locale);
 
   return (
     <>
       <div className="my-8">
         <SearchBox locale={locale} defaultValue={q} />
       </div>
-      {q && resultPage.results.length === 0 ? <p className="sans py-10 text-sm text-[var(--muted)]">{dictionary(locale).noMatches}</p> : null}
+      {resultPage.suggestion ? (
+        <p className="sans pt-6 text-sm" data-testid="search-suggestion">
+          {text.searchDidYouMean}{" "}
+          <Link className="font-bold text-[var(--accent)] underline" href={{ pathname: localizedPath("/search", locale), query: { q: resultPage.suggestion } }}>
+            {resultPage.suggestion}
+          </Link>
+          {locale === "zh" ? "？" : "?"}
+        </p>
+      ) : null}
+      {q && resultPage.results.length === 0 ? (
+        <div className="sans py-10 text-sm text-[var(--muted)]">
+          <p>{text.noMatches}</p>
+          <p className="mt-2">{text.searchHint}</p>
+        </div>
+      ) : null}
+      {resultPage.match === "partial" ? (
+        <p className="sans pt-6 text-sm text-[var(--muted)]" data-testid="search-partial">{text.searchPartialMatch}</p>
+      ) : null}
       {resultPage.results.map((result) => (
         <SearchResultCard locale={locale} key={result.article.id} result={result} />
       ))}

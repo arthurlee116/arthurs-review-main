@@ -40,17 +40,15 @@ run_forward_release
   return { status: result.status, stderr: result.stderr, events };
 }
 
-function validateReleaseInputs(appImage: string, semanticImage = `ghcr.io/arthurlee116/arthurs-review-main-semantic@sha256:${"c".repeat(64)}`) {
+function validateReleaseInputs(appImage: string) {
   return spawnSync("bash", ["-c", 'source scripts/remote-release.sh; if validate_release_inputs; then exit 0; else exit 1; fi'], {
     cwd: process.cwd(),
     encoding: "utf8",
     env: {
       ...process.env,
       APP_IMAGE: appImage,
-      SEMANTIC_IMAGE: semanticImage,
       DEPLOY_COMMIT_SHA: "a".repeat(40),
       IMAGE_DIGEST: `sha256:${"b".repeat(64)}`,
-      SEMANTIC_IMAGE_DIGEST: `sha256:${"c".repeat(64)}`,
       EXPECTED_SCHEMA_VERSION: "9",
       REGISTRY_USERNAME: "ci-user",
     },
@@ -533,34 +531,22 @@ validate_topology
     expect(packageJson.scripts["jobs:work"]).toBe("tsx scripts/jobs-worker.ts");
   });
 
-  it("runs the locked semantic models as an internal, resource-bounded service shared by app and worker", () => {
+  it("has retired the semantic sidecar from images, compose, CI and the release path", () => {
     const compose = fs.readFileSync("deploy/docker-compose.yml", "utf8");
-    const semanticDockerfile = fs.readFileSync("semantic.Dockerfile", "utf8");
-    const semanticSection = compose.slice(compose.indexOf("  semantic:"), compose.indexOf("  caddy:"));
-    const appSection = compose.slice(compose.indexOf("  app:"), compose.indexOf("  worker:"));
-    const workerSection = compose.slice(compose.indexOf("  worker:"), compose.indexOf("  semantic:"));
+    const workflow = fs.readFileSync(".github/workflows/deploy.yml", "utf8");
+    const remoteRelease = fs.readFileSync("scripts/remote-release.sh", "utf8");
+    const startTarget = remoteRelease.slice(remoteRelease.indexOf("start_target_app()"), remoteRelease.indexOf("target_version_json()"));
 
-    expect(semanticSection).toContain("image: ${SEMANTIC_IMAGE:?SEMANTIC_IMAGE must contain an immutable digest}");
-    expect(semanticSection).toContain('expose:\n      - "8090"');
-    expect(semanticSection).not.toContain("ports:");
-    expect(semanticSection).toContain("mem_limit:");
-    expect(semanticSection).toContain("cpus:");
-    expect(semanticSection).toContain("healthcheck:");
-    for (const service of [appSection, workerSection]) {
-      expect(service).toContain("SEMANTIC_SEARCH_URL: http://semantic:8090");
-      expect(service).toContain("SEMANTIC_SEARCH_MODEL_ID: ibm-granite/granite-embedding-97m-multilingual-r2");
-      expect(service).toContain("SEMANTIC_SEARCH_MODEL_REVISION: 835ad14087e140460703cf0fae09f97d469d65c2");
-      expect(service).toContain("SEMANTIC_SEARCH_DIMENSION: 384");
-      expect(service).toContain("SEMANTIC_RERANK_MODEL_ID: cross-encoder/mmarco-mMiniLMv2-L12-H384-v1");
-      expect(service).toContain("SEMANTIC_RERANK_MODEL_REVISION: 1427fd652930e4ba29e8149678df786c240d8825");
-      expect(service).toContain('SEMANTIC_RERANK_ENABLED: "${SEMANTIC_RERANK_ENABLED:-1}"');
-    }
-    expect(semanticSection).toContain('SEMANTIC_RERANK_ENABLED: "${SEMANTIC_RERANK_ENABLED:-1}"');
-    expect(semanticDockerfile).toContain("semantic/models.lock.json");
-    expect(semanticDockerfile).toContain("python download_models.py");
-    expect(semanticDockerfile).toContain("USER semantic");
-    expect(semanticDockerfile).toContain("HEALTHCHECK");
-    expect(semanticDockerfile).not.toMatch(/(?:torch|transformers)/i);
+    expect(fs.existsSync("semantic.Dockerfile")).toBe(false);
+    expect(fs.existsSync("semantic")).toBe(false);
+    expect(compose).not.toMatch(/semantic/i);
+    expect(workflow).not.toMatch(/semantic/i);
+    expect(fs.readFileSync("scripts/deploy.sh", "utf8")).not.toMatch(/semantic/i);
+    expect(fs.readFileSync("scripts/verify-local.sh", "utf8")).not.toMatch(/semantic/i);
+    // The forward release removes the old sidecar container; rollback to a
+    // release recorded with it must still be able to bring it back.
+    expect(startTarget).toContain("production_compose up -d --remove-orphans app >/dev/null");
+    expect(remoteRelease).toContain("if service_exists semantic; then");
   });
 
   it("provides the production site URL while Next.js metadata is built", () => {
@@ -636,11 +622,10 @@ validate_topology
     expect(fs.readFileSync(".node-version", "utf8").trim()).toBe("26");
   });
 
-  it("builds and pushes a SHA-tagged app image and reuses content-tagged base and semantic images", () => {
+  it("builds and pushes a SHA-tagged app image and reuses the content-tagged base image", () => {
     const workflow = fs.readFileSync(".github/workflows/deploy.yml", "utf8");
     const dockerfile = fs.readFileSync("Dockerfile", "utf8");
     const base = fs.readFileSync("docker/base.Dockerfile", "utf8");
-    const semantic = fs.readFileSync("semantic.Dockerfile", "utf8");
     const tags = fs.readFileSync("scripts/image-tags.sh", "utf8");
 
     expect(workflow).toContain("packages: write");
@@ -648,11 +633,9 @@ validate_topology
     expect(workflow).toContain('IMAGE_TAG=${image_repo}:${GITHUB_SHA}');
     expect(workflow).toContain("GIT_COMMIT_SHA=${{ github.sha }}");
     expect(workflow).toContain("if: steps.reuse.outputs.base != 'true'");
-    expect(workflow).toContain("if: steps.reuse.outputs.semantic != 'true'");
     expect(workflow).toContain("cache-to: type=registry");
     expect(workflow).not.toContain("type=gha");
     expect(workflow).toContain("steps.build.outputs.digest");
-    expect(workflow).toContain("SEMANTIC_IMAGE_DIGEST");
     expect(workflow).toContain("EXPECTED_SCHEMA_VERSION");
     expect(workflow).not.toContain("playwright");
     expect(workflow).not.toContain("run: pnpm build");
@@ -660,11 +643,9 @@ validate_topology
     expect(fs.existsSync(".github/workflows/ci.yml")).toBe(false);
 
     expect(tags).toContain("docker/base.Dockerfile");
-    expect(tags).toContain("semantic/semantic_service");
     expect(dockerfile).toContain("FROM ${BASE_IMAGE}:base-build-${BASE_TAG} AS deps");
     expect(dockerfile).toContain("FROM ${BASE_IMAGE}:base-runtime-${BASE_TAG} AS runner");
     expect(base.match(/FROM node:26-alpine@sha256:e88a35be04478413b7c71c455cd9865de9b9360e1f43456be5951032d7ac1a66/g)).toHaveLength(3);
-    expect(semantic).toContain("LABEL org.opencontainers.image.version=$SEMANTIC_TAG");
   });
 
   it("keeps the production image slim and its dependency layer stable", () => {
@@ -699,7 +680,7 @@ validate_topology
     expect(hook).toContain("scripts/verify-local.sh");
     expect(verify).toContain("pnpm lint");
     expect(verify).toContain("pnpm test");
-    expect(verify).toContain("pytest");
+    expect(verify).toContain("Intl.Segmenter");
     expect(verify).toContain("container build");
     expect(verify).toContain("pnpm exec playwright test");
     expect(verify).toContain("container exec -d \"${APP}\" pnpm jobs:work");
@@ -769,13 +750,8 @@ validate_topology
   it("rejects moving image tags and accepts one exact digest", () => {
     const moving = validateReleaseInputs("ghcr.io/arthurlee116/arthurs-review-main:main");
     const immutable = validateReleaseInputs(`ghcr.io/arthurlee116/arthurs-review-main@sha256:${"b".repeat(64)}`);
-    const movingSemantic = validateReleaseInputs(
-      `ghcr.io/arthurlee116/arthurs-review-main@sha256:${"b".repeat(64)}`,
-      "ghcr.io/arthurlee116/arthurs-review-main-semantic:main",
-    );
 
     expect(moving.status).not.toBe(0);
-    expect(movingSemantic.status).not.toBe(0);
     expect(immutable.status, immutable.stderr).toBe(0);
   });
 
@@ -850,7 +826,6 @@ validate_topology
     expect(remoteRelease).toContain("--password-stdin");
     expect(remoteRelease.indexOf("docker login ghcr.io")).toBeLessThan(remoteRelease.indexOf('docker pull "${APP_IMAGE}"'));
     expect(remoteRelease.indexOf('docker pull "${APP_IMAGE}"')).toBeLessThan(remoteRelease.indexOf("docker logout ghcr.io"));
-    expect(remoteRelease).toContain('docker pull "${SEMANTIC_IMAGE}"');
     expect(remoteRelease).toContain("org.opencontainers.image.revision");
     expect(remoteRelease).toContain("current-release.env");
     expect(remoteRelease).toContain("previous-release.env");

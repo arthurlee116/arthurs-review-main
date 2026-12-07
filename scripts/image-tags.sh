@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Print content-hash tags for the images that change rarely, so CI and
-# scripts/verify-local.sh can reuse them instead of rebuilding:
+# Print the content-hash tag for the image that changes rarely, so CI and
+# scripts/verify-local.sh can reuse it instead of rebuilding:
 #   BASE_TAG      docker/base.Dockerfile
-#   SEMANTIC_TAG  semantic.Dockerfile + the files it copies
 # Usage: eval "$(scripts/image-tags.sh)"
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -19,10 +18,4 @@ hash_files() {
   done | digest
 }
 
-semantic_files=(semantic.Dockerfile semantic/pyproject.toml semantic/models.lock.json semantic/download_models.py)
-while IFS= read -r file; do semantic_files+=("${file}"); done < <(
-  find semantic/semantic_service -type f -name '*.py' -not -path '*/__pycache__/*' | LC_ALL=C sort
-)
-
 printf 'BASE_TAG=%s\n' "$(hash_files docker/base.Dockerfile)"
-printf 'SEMANTIC_TAG=%s\n' "$(hash_files "${semantic_files[@]}")"

@@ -46,7 +46,7 @@ describe("life publication-proof exclusion", () => {
     unpublishArticle(article.id);
     article = publishArticle(article.id);
     expect(getDb().prepare("select count(*) as total from jobs where type = 'proof.create'").get()).toEqual({ total: 0 });
-    expect(getDb().prepare("select distinct type from jobs order by type").all()).toEqual([{ type: "cache.invalidate" }, { type: "search.embed" }]);
+    expect(getDb().prepare("select distinct type from jobs order by type").all()).toEqual([{ type: "cache.invalidate" }]);
     const stamp = vi.fn(async () => Uint8Array.of(1));
     const capture = vi.fn(async () => "https://web.archive.org/example");
     expect(ensurePublicationProofRecord(article)).toBeNull();

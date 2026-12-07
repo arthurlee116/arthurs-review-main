@@ -13,10 +13,8 @@ MAINTENANCE_LOCK_WAIT_SECONDS="${MAINTENANCE_LOCK_WAIT_SECONDS:-1800}"
 PUBLIC_URL="${PUBLIC_URL:-https://blog.leesaitool.com}"
 STUDIO_URL="${STUDIO_URL:-https://studio.blog.leesaitool.com}"
 APP_IMAGE="${APP_IMAGE:-}"
-SEMANTIC_IMAGE="${SEMANTIC_IMAGE:-}"
 DEPLOY_COMMIT_SHA="${DEPLOY_COMMIT_SHA:-}"
 IMAGE_DIGEST="${IMAGE_DIGEST:-}"
-SEMANTIC_IMAGE_DIGEST="${SEMANTIC_IMAGE_DIGEST:-}"
 EXPECTED_SCHEMA_VERSION="${EXPECTED_SCHEMA_VERSION:-}"
 REGISTRY_USERNAME="${REGISTRY_USERNAME:-}"
 
@@ -63,18 +61,12 @@ acquire_maintenance_lock() {
 validate_release_inputs() {
   [[ "${APP_IMAGE}" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
     || { fail "APP_IMAGE must be a lowercase GHCR reference pinned with @sha256"; return; }
-  [[ "${SEMANTIC_IMAGE}" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
-    || { fail "SEMANTIC_IMAGE must be a lowercase GHCR reference pinned with @sha256"; return; }
   [[ "${DEPLOY_COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] \
     || { fail "DEPLOY_COMMIT_SHA must be a full commit SHA"; return; }
   [[ "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] \
     || { fail "IMAGE_DIGEST must be a sha256 digest"; return; }
   [[ "${APP_IMAGE##*@}" == "${IMAGE_DIGEST}" ]] \
     || { fail "APP_IMAGE and IMAGE_DIGEST disagree"; return; }
-  [[ "${SEMANTIC_IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] \
-    || { fail "SEMANTIC_IMAGE_DIGEST must be a sha256 digest"; return; }
-  [[ "${SEMANTIC_IMAGE##*@}" == "${SEMANTIC_IMAGE_DIGEST}" ]] \
-    || { fail "SEMANTIC_IMAGE and SEMANTIC_IMAGE_DIGEST disagree"; return; }
   [[ "${EXPECTED_SCHEMA_VERSION}" =~ ^[1-9][0-9]*$ ]] \
     || { fail "EXPECTED_SCHEMA_VERSION must be a positive integer"; return; }
   [[ -n "${REGISTRY_USERNAME}" ]] || { fail "REGISTRY_USERNAME is required"; return; }
@@ -149,14 +141,9 @@ pull_target_image() {
   local pull_status=0 logout_status=0
   docker login ghcr.io --username "${REGISTRY_USERNAME}" --password-stdin >/dev/null || return
   docker pull "${APP_IMAGE}" >/dev/null || pull_status=$?
-  if [[ "${pull_status}" == "0" ]]; then
-    docker pull "${SEMANTIC_IMAGE}" >/dev/null || pull_status=$?
-  fi
   docker logout ghcr.io >/dev/null || logout_status=$?
   [[ "${pull_status}" == "0" ]] || return "${pull_status}"
   [[ "${logout_status}" == "0" ]] || return "${logout_status}"
-  # The semantic image is reused across commits (content-hash tag); its digest pin
-  # is the integrity check, so only the app image must carry this commit.
   verify_image_revision "${APP_IMAGE}" "${DEPLOY_COMMIT_SHA}"
 }
 
@@ -269,7 +256,7 @@ prepare_candidate() {
   [[ "${XRAY_FINGERPRINT}" =~ ^[0-9a-f]{64}$ ]] \
     || { fail "Production preflight returned an invalid Xray fingerprint"; return; }
   pull_target_image || return
-  write_compose_env "${STAGING_DIR}/deploy" "${APP_IMAGE}" "${DEPLOY_COMMIT_SHA}" "${IMAGE_DIGEST}" "${SEMANTIC_IMAGE}" || return
+  write_compose_env "${STAGING_DIR}/deploy" "${APP_IMAGE}" "${DEPLOY_COMMIT_SHA}" "${IMAGE_DIGEST}" || return
   chmod 0600 "${STAGING_DIR}/deploy/production.env" || return
   staging_compose config --quiet || return
   staging_compose pull caddy >/dev/null || return
@@ -333,7 +320,7 @@ install_target_configuration() {
   rsync -a --delete "${STAGING_DIR}/deploy/" "${APP_DIR}/deploy/" || return
   rsync -a --delete "${STAGING_DIR}/scripts/" "${APP_DIR}/scripts/" || return
   chmod 0600 "${COMPOSE_DIR}/production.env" || return
-  write_compose_env "${COMPOSE_DIR}" "${APP_IMAGE}" "${DEPLOY_COMMIT_SHA}" "${IMAGE_DIGEST}" "${SEMANTIC_IMAGE}" || return
+  write_compose_env "${COMPOSE_DIR}" "${APP_IMAGE}" "${DEPLOY_COMMIT_SHA}" "${IMAGE_DIGEST}" || return
   production_compose config --quiet || return
 }
 
@@ -357,7 +344,9 @@ migrate_target_database() {
 }
 
 start_target_app() {
-  production_compose up -d semantic app >/dev/null
+  # --remove-orphans retires services the new compose file no longer defines
+  # (the old semantic sidecar). Rollback restores the old file and restarts them.
+  production_compose up -d --remove-orphans app >/dev/null
 }
 
 target_version_json() {
@@ -396,6 +385,8 @@ wait_for_internal_legacy_health() {
   fail "Legacy rollback app did not recover /healthz"
 }
 
+# Releases recorded before the semantic sidecar was retired still define it;
+# rollback to one of them must bring it back healthy.
 wait_for_semantic_health() {
   local semantic_response
   for _attempt in $(seq 1 60); do
@@ -412,8 +403,7 @@ wait_for_semantic_health() {
 }
 
 verify_target_internal() {
-  wait_for_internal_release "$(target_version_json)" || return
-  wait_for_semantic_health
+  wait_for_internal_release "$(target_version_json)"
 }
 
 start_recovered_app() {
@@ -498,8 +488,7 @@ finalize_forward_release() {
     rm -f "${PREVIOUS_RELEASE_FILE}" || return
   fi
   write_release_file "${CURRENT_RELEASE_FILE}" \
-    "${APP_IMAGE}" "${DEPLOY_COMMIT_SHA}" "${IMAGE_DIGEST}" "${EXPECTED_SCHEMA_VERSION}" \
-    "${SEMANTIC_IMAGE}" "${SEMANTIC_IMAGE_DIGEST}" || return
+    "${APP_IMAGE}" "${DEPLOY_COMMIT_SHA}" "${IMAGE_DIGEST}" "${EXPECTED_SCHEMA_VERSION}" || return
 }
 
 restore_database() {

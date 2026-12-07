@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type Database from "better-sqlite3";
 import { getDb } from "./connection";
-import { tokenizeForFts } from "./fts";
+import { articleSearchTableDdl, tokenizeForFts } from "./fts";
 import { readMarkdownBody } from "@/lib/content/markdown";
 
 export type Migration = {
@@ -26,6 +26,10 @@ const customUps: Record<string, (db: Database.Database) => void> = {
   "002_rebuild_fts_shadow.sql": (db) => rebuildArticleSearchWithShadow(db),
   "003_article_revisions.sql": (db) => {
     execSql("003_article_revisions.sql")(db);
+    rebuildArticleSearchWithShadow(db);
+  },
+  "014_retire_semantic_search.sql": (db) => {
+    execSql("014_retire_semantic_search.sql")(db);
     rebuildArticleSearchWithShadow(db);
   },
 };
@@ -128,7 +132,7 @@ function populateArticleSearch(db: Database.Database, tableName: "article_search
 }
 
 export function rebuildArticleSearchWithShadow(db: Database.Database, beforeSwap: () => void = () => undefined) {
-  db.exec(fs.readFileSync(path.join(migrationsDir, "002_rebuild_fts_shadow.sql"), "utf8"));
+  db.exec(`drop table if exists article_search_shadow;\n${articleSearchTableDdl("article_search_shadow")}`);
   const expected = populateArticleSearch(db, "article_search_shadow").map((row) => row.id);
   const actual = (db.prepare("select rowid from article_search_shadow order by rowid").all() as Array<{ rowid: number }>).map((row) => row.rowid);
   if (actual.length !== expected.length || actual.some((rowid, index) => rowid !== expected[index])) {

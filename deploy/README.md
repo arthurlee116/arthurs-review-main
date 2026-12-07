@@ -49,7 +49,7 @@ After the December 2026 NSA advisory (256-bit elliptic curves suspect; ML-KEM/ML
 
 ## Immutable releases and rollback
 
-CI runs no tests: the pre-push hook (`scripts/verify-local.sh`) runs lint, unit tests, pytest and Playwright against the production images built locally with Apple `container`. CI builds the application image once on top of the content-tagged base image (`docker/base.Dockerfile`, rebuilt only when that file changes), pushes it, and deploys its `sha256:` digest. The semantic image is likewise reused until `semantic/` changes. `scripts/deploy.sh` stages only `deploy/` and `scripts/`; the VPS never receives application source and never builds the app. Both app and worker use the same `APP_IMAGE` digest from `deploy/.env`.
+CI runs no tests: the pre-push hook (`scripts/verify-local.sh`) runs lint, unit tests and Playwright against the production images built locally with Apple `container`. CI builds the application image once on top of the content-tagged base image (`docker/base.Dockerfile`, rebuilt only when that file changes), pushes it, and deploys its `sha256:` digest. `scripts/deploy.sh` stages only `deploy/` and `scripts/`; the VPS never receives application source and never builds the app. Both app and worker use the same `APP_IMAGE` digest from `deploy/.env`.
 
 `scripts/remote-release.sh` holds `/var/lock/arthurs-review-maintenance.lock` for the whole transaction. It pulls with the job-scoped registry token from stdin, logs out immediately, checks the OCI revision label, snapshots SQLite and the active configuration, runs migrations exactly once, then verifies internal and public `/healthz` and exact `/version` metadata before starting the worker.
 
@@ -61,31 +61,8 @@ Release metadata is root-only under `/var/lib/arthurs-review`:
 
 The first immutable deployment can automatically restore the pre-existing legacy app/config/database if it fails, but it deliberately does not expose that moving local image as a manual rollback target. `previous-release.env` becomes available after the next successful immutable deployment.
 
-## 语义搜索 sidecar
+## 搜索
 
-语义搜索使用单个内网 ONNX sidecar。默认 embedding 是 `ibm-granite/granite-embedding-97m-multilingual-r2`（Apache-2.0，384 维，固定 revision），与 app 一样必须用 GHCR immutable digest 部署；sidecar 没有宿主机端口，也不允许运行期下载模型。模型 artifact、revision 和 SHA-256 在 `semantic/models.lock.json` 固定。
+搜索只用 SQLite FTS5（`porter unicode61 remove_diacritics 2`），在 app 进程内完成，没有 sidecar、模型或向量。排序和分级逻辑在 `src/lib/search/`，同义词表是 `src/lib/search/synonyms.ts`。改分词器或列定义时，在 `src/lib/db/fts.ts` 修改，并加一个调用 `rebuildArticleSearchWithShadow` 的迁移。
 
-默认 `SEMANTIC_RERANK_ENABLED=1`。冻结配置后的 held-out benchmark 中，mMARCO 将 MRR@10 从 0.8272 提到 0.8557（+0.0285），Hit@10 保持 0.9877，单核 p95 为 4.78 秒，因此通过预设门槛。紧急内存止血时可设为 `0`；此时 sidecar 不加载 reranker，查询保留 RRF 顺序。
-
-发布与翻译会在同一 SQLite 事务写入 durable `search.embed` job，worker 成功推理后才原子替换对应 revision 的向量。首次部署或模型 revision 变化后执行：
-
-```bash
-rtk docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec worker pnpm search:backfill
-```
-
-可用 `--force` 重建当前所有 published revisions。向量只是派生数据，数据库和 Markdown 仍是事实来源；不要把 backfill 当备份。
-
-健康检查：
-
-```bash
-rtk docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec semantic \
-  python -c 'import json,urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:8090/healthz")))'
-```
-
-`embedding.id/revision/dimension` 必须与 app、worker 环境一致。查询 embedding 超时、HTTP 错误、响应损坏或 identity 不匹配时，页面自动退回原有 FTS5；reranker 单独失败时保留 RRF 顺序。日志只有 request ID、操作、batch、token 数、耗时和状态，不记录查询或正文。
-
-隔离实测中，1 vCPU 上按生产默认同时常驻 Granite 与 reranker，对 500 篇、5,230 chunks 的完整索引用时 29 分 23 秒，sidecar 峰值 681.4 MiB、cgroup swap 0；关闭 reranker 的索引跑次为 13 分 42 秒、峰值 406 MiB。两者都依赖 batch 4、关闭 ORT CPU arena/memory pattern/prepacking、`MALLOC_ARENA_MAX=1` 和推理后 `malloc_trim(0)`；删掉这些约束会在 1.2 GiB 容器限制下 OOM。
-
-宿主机可以配置 swap 作为瞬时压力的安全网，但它不能替代资源验收：同时看 `memory.current`、`memory.peak`、`memory.swap.current` 和 `memory.swap.peak`。如果索引持续依赖大量 swap 或超过 30 分钟，应当判定配置失败，而不是把换页藏起来。
-
-回滚必须同时恢复 `APP_IMAGE`、`SEMANTIC_IMAGE`、数据库快照和对应配置；`remote-release.sh` 已把两个 image digest 写入 current/previous release metadata。若只需紧急止血，可先停 semantic：读者搜索会降级为 FTS5，但发布产生的 embed jobs 会重试，恢复 sidecar 后再处理。不要删除旧向量来“修复”故障。
+语义 sidecar 已在迁移 014 退役（删除 `article_embedding_chunks` 和遗留的 `search.embed` job）。回滚到退役前记录的 release 仍然可行：旧的 compose 文件和 `previous-release.env` 里带着 `SEMANTIC_IMAGE`，`remote-release.sh` 会把 sidecar 一起拉起；旧数据库快照里也有向量。

@@ -104,6 +104,7 @@ describe("schema migrations", () => {
       { version: 11, name: "life_url_history" },
       { version: 12, name: "bilingual_search" },
       { version: 13, name: "comments" },
+      { version: 14, name: "retire_semantic_search" },
     ]);
     expect(getDb().prepare("select name from sqlite_master where type = 'table' and name = 'articles'").get()).toBeTruthy();
   });
@@ -132,61 +133,29 @@ describe("schema migrations", () => {
       { version: 11, name: "life_url_history" },
       { version: 12, name: "bilingual_search" },
       { version: 13, name: "comments" },
+      { version: 14, name: "retire_semantic_search" },
     ]);
   });
 
-  it("adds semantic chunks while preserving existing durable jobs and their ids", async () => {
-    const migrationModule = (await import("@/lib/db/migrate")) as typeof import("@/lib/db/migrate") & {
-      migrations: Migration[];
-    };
+  it("retires semantic search: drops vectors and embed jobs, rebuilds FTS with porter", async () => {
+    const { runMigrations, migrations } = await import("@/lib/db/migrate");
     const db = new Database(":memory:");
     db.pragma("foreign_keys = ON");
-    migrationModule.runMigrations(db, migrationModule.migrations.slice(0, 8));
-    db.prepare(
+    runMigrations(db, migrations.slice(0, 13));
+    const insertJob = db.prepare(
       `insert into jobs(id, type, payload, dedupe_key, status, attempts, max_attempts, run_at, created_at, updated_at)
-       values (41, 'cache.invalidate', '{}', 'kept-job', 'queued', 0, 8, ?, ?, ?)`,
-    ).run("2026-07-21T00:00:00.000Z", "2026-07-21T00:00:00.000Z", "2026-07-21T00:00:00.000Z");
+       values (?, ?, '{}', ?, 'queued', 0, 8, ?, ?, ?)`,
+    );
+    const at = "2026-07-21T00:00:00.000Z";
+    insertJob.run(41, "cache.invalidate", "kept-job", at, at, at);
+    insertJob.run(42, "search.embed", "semantic-job", at, at, at);
 
-    migrationModule.runMigrations(db, migrationModule.migrations);
+    runMigrations(db, migrations);
 
-    expect(db.prepare("select id, type, dedupe_key from jobs where id = 41").get()).toEqual({
-      id: 41,
-      type: "cache.invalidate",
-      dedupe_key: "kept-job",
-    });
-    expect(() =>
-      db
-        .prepare(
-          `insert into jobs(type, payload, dedupe_key, run_at, created_at, updated_at)
-           values ('search.embed', '{}', 'semantic-job', ?, ?, ?)`,
-        )
-        .run("2026-07-21T00:00:00.000Z", "2026-07-21T00:00:00.000Z", "2026-07-21T00:00:00.000Z"),
-    ).not.toThrow();
-    expect(() =>
-      db
-        .prepare(
-          `insert into jobs(type, payload, dedupe_key, run_at, created_at, updated_at)
-           values ('made.up', '{}', 'bad-job', ?, ?, ?)`,
-        )
-        .run("2026-07-21T00:00:00.000Z", "2026-07-21T00:00:00.000Z", "2026-07-21T00:00:00.000Z"),
-    ).toThrow();
-    expect(db.prepare("select id from jobs where dedupe_key = 'semantic-job'").get()).toEqual({ id: 42 });
-
-    const columns = db.pragma("table_info(article_embedding_chunks)") as Array<{ name: string }>;
-    expect(columns.map((column) => column.name)).toEqual([
-      "id",
-      "article_id",
-      "revision_id",
-      "model_id",
-      "model_revision",
-      "dimension",
-      "chunk_index",
-      "language",
-      "content",
-      "token_count",
-      "embedding",
-      "created_at",
-    ]);
+    expect(db.prepare("select id, type from jobs order by id").all()).toEqual([{ id: 41, type: "cache.invalidate" }]);
+    expect(db.prepare("select name from sqlite_master where name = 'article_embedding_chunks'").get()).toBeUndefined();
+    const fts = db.prepare("select sql from sqlite_master where name = 'article_search'").get() as { sql: string };
+    expect(fts.sql).toContain("porter unicode61 remove_diacritics 2");
     expect(db.pragma("foreign_key_check")).toEqual([]);
     expect(db.pragma("integrity_check")).toEqual([{ integrity_check: "ok" }]);
     db.close();

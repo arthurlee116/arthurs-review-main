@@ -1,28 +1,34 @@
 import { articleDisplay, plainExcerpt } from "@/lib/i18n/article";
 import type { Locale } from "@/lib/i18n/locale";
 import { getDb } from "@/lib/db/connection";
-import { tokenizeForFts } from "@/lib/db/fts";
+import { ARTICLE_SEARCH_BM25, tokenizeForFts } from "@/lib/db/fts";
 import { categoryLabel } from "@/lib/content/categories";
 import { readMarkdownBody } from "@/lib/content/markdown";
 import { pageWindow } from "@/lib/pagination";
 import { MAX_SEARCH_CODE_POINTS, MAX_SEARCH_TOKENS } from "@/lib/search-limits";
 import {
-  resolveSemanticClient,
-  SemanticServiceError,
-  type SemanticSearchClient,
-} from "@/lib/semantic/client";
-import { applyRerankerScores, reciprocalRankFusion } from "@/lib/semantic/ranking";
-import { rankDenseArticleChunks, type StoredEmbeddingChunk } from "@/lib/semantic/vector";
+  parseSearchQuery,
+  planSearchTiers,
+  type ParsedSearchQuery,
+  type SearchFilters,
+  type SearchMatchTier,
+} from "@/lib/search/query";
+import { cachedVocabulary, suggestQuery } from "@/lib/search/suggest";
+import { synonymsOf } from "@/lib/search/synonyms";
 import { articleSelectColumns, mapArticleRows } from "./articles";
 import type { Article, ArticleRow } from "./articles";
 
 export const SEARCH_PAGE_SIZE = 10;
 export { MAX_SEARCH_CODE_POINTS, MAX_SEARCH_TOKENS };
+export { buildFtsQuery, normalizeSearchQuery } from "@/lib/search/query";
 
-const HYBRID_FUSED_RESULT_LIMIT = 10;
-const HYBRID_RETRIEVAL_LIMIT = 30;
-const highlightStart = "[[[mark]]]";
-const highlightEnd = "[[[/mark]]]";
+const EXCERPT_LENGTH = 240;
+const EXCERPT_LEAD = 50;
+// Up to this fraction of extra weight for a brand-new article, fading over a
+// year. Enough to break near-ties toward newer writing, never enough to lift a
+// weak match over a strong one.
+const RECENCY_BOOST = 0.1;
+const RECENCY_HALF_LIFE_DAYS = 365;
 
 export type SearchHighlightPart = {
   text: string;
@@ -43,80 +49,21 @@ export type SearchArticleResultsPage = {
   hasPreviousPage: boolean;
   hasNextPage: boolean;
   results: SearchArticleResult[];
+  /** Which tier produced the results; null when nothing (or only filters) matched. */
+  match: SearchMatchTier | null;
+  /** A corrected query that has results, offered when this one has none. */
+  suggestion: string | null;
 };
 
-export type HybridSearchTrace = {
-  fts: Array<{ articleId: number; rank: number; score: number }>;
-  dense: Array<{ articleId: number; rank: number; cosineScore: number; chunkIndex: number }>;
-  final: Array<{
-    articleId: number;
-    rank: number;
-    rrfScore: number;
-    ftsRank: number | null;
-    denseRank: number | null;
-    rerankerScore: number | null;
-  }>;
-};
-
-type SearchArticleRow = ArticleRow & {
-  snippet: string | null;
-};
-
-type CountRow = {
-  total: number;
-};
-
-type HybridSemanticClient = Pick<SemanticSearchClient, "config" | "embed" | "rerank">;
-
-type FtsArticleCandidate = {
-  articleId: number;
-  publishedAt: string | null;
+type RankedRow = {
+  id: number;
+  title_zh: string;
+  title_en: string | null;
+  published_at: string;
   score: number;
-  article: Article;
-  excerptParts: SearchHighlightPart[];
 };
 
-type DenseChunkRow = {
-  article_id: number;
-  model_id: string;
-  model_revision: string;
-  dimension: number;
-  chunk_index: number;
-  language: StoredEmbeddingChunk["language"];
-  content: string;
-  embedding: Buffer;
-  published_at: string | null;
-};
-
-// Require each contiguous Han run to occupy consecutive FTS positions. Keep
-// prefix matching for non-Han terms, where word prefixes remain useful.
-export function normalizeSearchQuery(raw: string) {
-  return Array.from(raw.trim()).slice(0, MAX_SEARCH_CODE_POINTS).join("");
-}
-
-export function buildFtsQuery(raw: string): string {
-  const parts = normalizeSearchQuery(raw).match(/\p{Script=Han}+|[^\p{Script=Han}\s]+/gu) ?? [];
-  const clauses: string[] = [];
-  let tokenCount = 0;
-
-  for (const part of parts) {
-    if (tokenCount >= MAX_SEARCH_TOKENS) break;
-
-    if (/^\p{Script=Han}+$/u.test(part)) {
-      const characters = Array.from(part).slice(0, MAX_SEARCH_TOKENS - tokenCount);
-      clauses.push(`"${characters.join(" ")}"`);
-      tokenCount += characters.length;
-      continue;
-    }
-
-    const escaped = part.replace(/[*"()[\]{}^~|]/g, "");
-    if (!escaped || !/[\p{L}\p{N}]/u.test(escaped)) continue;
-    clauses.push(`"${escaped}"*`);
-    tokenCount += 1;
-  }
-
-  return clauses.join(" ");
-}
+type RankedCandidate = { id: number; titleHit: boolean; score: number; publishedAt: string };
 
 /** Insert or update an article's full text into the FTS5 index. */
 export function syncArticleToFts(article: Article): void {
@@ -145,7 +92,7 @@ export function deleteArticleFromFts(id: number): void {
   getDb().prepare("DELETE FROM article_search WHERE rowid = ?").run(id);
 }
 
-function emptySearchPage(query: string, pageSize: number): SearchArticleResultsPage {
+function emptySearchPage(query: string, pageSize: number, suggestion: string | null = null): SearchArticleResultsPage {
   return {
     query,
     page: 1,
@@ -155,201 +102,83 @@ function emptySearchPage(query: string, pageSize: number): SearchArticleResultsP
     hasPreviousPage: false,
     hasNextPage: false,
     results: [],
+    match: null,
+    suggestion,
   };
 }
 
-function isHan(value: string) {
-  return /\p{Script=Han}/u.test(value);
-}
-
-function normalizeCjkTokenSpacing(text: string) {
-  return text.replace(/([\p{Script=Han}])\s+(?=[\p{Script=Han}])/gu, "$1");
-}
-
-function appendHighlightPart(parts: SearchHighlightPart[], part: SearchHighlightPart) {
-  const normalizedText = normalizeCjkTokenSpacing(part.text);
-  if (!normalizedText) return;
-
-  const previous = parts.at(-1);
-  if (previous) {
-    const previousLast = previous.text.at(-1);
-    const currentFirst = normalizedText.at(0);
-    if (previousLast && currentFirst && isHan(previousLast) && isHan(currentFirst)) {
-      previous.text = previous.text.trimEnd();
-    }
+function filterSql(filters: SearchFilters) {
+  const clauses: string[] = [];
+  const params: string[] = [];
+  if (filters.categories.length) {
+    clauses.push(`r.category in (${filters.categories.map(() => "?").join(", ")})`);
+    params.push(...filters.categories);
   }
-
-  if (previous?.highlighted === part.highlighted) {
-    previous.text += normalizedText;
-    return;
+  for (const tag of filters.tags) {
+    clauses.push(
+      `exists (select 1 from article_revision_tags as rt join tags as t on t.id = rt.tag_id
+               where rt.revision_id = r.id and t.name = ? collate nocase)`,
+    );
+    params.push(tag);
   }
-
-  parts.push({ text: normalizedText, highlighted: part.highlighted });
+  return { sql: clauses.map((clause) => ` and ${clause}`).join(""), params };
 }
 
-function normalizeHighlightParts(rawParts: SearchHighlightPart[]) {
-  const parts: SearchHighlightPart[] = [];
-
-  for (let index = 0; index < rawParts.length; index += 1) {
-    const part = rawParts[index];
-    const previous = parts.at(-1);
-    const next = rawParts[index + 1];
-
-    if (
-      part.text.trim() === "" &&
-      previous &&
-      next &&
-      previous.highlighted === next.highlighted &&
-      isHan(previous.text.at(-1) ?? "") &&
-      isHan(next.text.trimStart().at(0) ?? "")
-    ) {
-      continue;
-    }
-
-    appendHighlightPart(parts, part);
+function rankedRows(expression: string | null, filters: SearchFilters) {
+  const filter = filterSql(filters);
+  if (expression === null) {
+    return getDb()
+      .prepare(
+        `select a.id, r.title_zh, r.title_en, coalesce(a.published_at, a.updated_at) as published_at, 0 as score
+         from articles as a
+         join article_revisions as r on r.id = a.published_revision_id
+         where 1 = 1${filter.sql}`,
+      )
+      .all(...filter.params) as RankedRow[];
   }
-
-  return parts;
-}
-
-export function splitHighlightParts(snippet: string): SearchHighlightPart[] {
-  const parts: SearchHighlightPart[] = [];
-  let cursor = 0;
-
-  while (cursor < snippet.length) {
-    const start = snippet.indexOf(highlightStart, cursor);
-    if (start === -1) {
-      parts.push({ text: snippet.slice(cursor), highlighted: false });
-      break;
-    }
-
-    if (start > cursor) {
-      parts.push({ text: snippet.slice(cursor, start), highlighted: false });
-    }
-
-    const textStart = start + highlightStart.length;
-    const end = snippet.indexOf(highlightEnd, textStart);
-    if (end === -1) {
-      parts.push({ text: snippet.slice(start), highlighted: false });
-      break;
-    }
-
-    parts.push({ text: snippet.slice(textStart, end), highlighted: true });
-    cursor = end + highlightEnd.length;
-  }
-
-  return normalizeHighlightParts(parts);
-}
-
-export function searchArticleResults(query: string, options: { page?: number; pageSize?: number; locale?: Locale } = {}): SearchArticleResultsPage {
-  const normalized = normalizeSearchQuery(query);
-  const pageSize = Math.max(1, Math.floor(options.pageSize ?? SEARCH_PAGE_SIZE));
-  if (!normalized) return emptySearchPage(normalized, pageSize);
-
-  const ftsQuery = buildFtsQuery(normalized);
-  if (!ftsQuery) return emptySearchPage(normalized, pageSize);
-
-  const db = getDb();
-  const { total } = db
+  return getDb()
     .prepare(
-      `SELECT count(*) as total
-       FROM articles a
-       JOIN article_search s ON a.id = s.rowid
-       WHERE article_search MATCH ?
-         AND a.published_revision_id IS NOT NULL`,
+      `select a.id, r.title_zh, r.title_en, coalesce(a.published_at, a.updated_at) as published_at,
+              ${ARTICLE_SEARCH_BM25} as score
+       from article_search
+       join articles as a on a.id = article_search.rowid
+       join article_revisions as r on r.id = a.published_revision_id
+       where article_search match ?${filter.sql}`,
     )
-    .get(ftsQuery) as CountRow;
-
-  if (total === 0) return emptySearchPage(normalized, pageSize);
-
-  const window = pageWindow(total, options.page, pageSize);
-  const { offset, ...pageInfo } = window;
-
-  const rows = db
-    .prepare(
-      `SELECT ${articleSelectColumns("a", "r")},
-              snippet(article_search, -1, '${highlightStart}', '${highlightEnd}', '...', 24) as snippet
-       FROM articles a
-       JOIN article_revisions r ON r.id = a.published_revision_id
-       JOIN article_search s ON a.id = s.rowid
-       WHERE article_search MATCH ?
-       ORDER BY rank, coalesce(a.published_at, a.updated_at) DESC, a.id DESC
-       LIMIT ? OFFSET ?`,
-    )
-    .all(ftsQuery, window.pageSize, offset) as SearchArticleRow[];
-
-  const articles = mapArticleRows(rows);
-  return {
-    query: normalized,
-    ...pageInfo,
-    results: rows.map((_row, index) => ({
-      article: articles[index]!,
-      excerptParts: localizedExcerpt(articles[index]!, normalized, options.locale ?? "zh"),
-    })),
-  };
+    .all(expression, ...filter.params) as RankedRow[];
 }
 
-function searchFtsCandidates(ftsQuery: string): FtsArticleCandidate[] {
-  const rows = getDb()
-    .prepare(
-      `SELECT ${articleSelectColumns("a", "r")},
-              bm25(article_search) as fts_score,
-              snippet(article_search, -1, '${highlightStart}', '${highlightEnd}', '...', 24) as snippet
-       FROM articles a
-       JOIN article_revisions r ON r.id = a.published_revision_id
-       JOIN article_search s ON a.id = s.rowid
-       WHERE article_search MATCH ?
-       ORDER BY rank, coalesce(a.published_at, a.updated_at) DESC, a.id DESC`,
-    )
-    .all(ftsQuery) as Array<SearchArticleRow & { fts_score: number }>;
-  const articles = mapArticleRows(rows);
-  return rows.map((row, index) => ({
-    articleId: row.id,
-    publishedAt: row.published_at ?? row.updated_at,
-    score: row.fts_score,
-    article: articles[index]!,
-    excerptParts: splitHighlightParts(row.snippet || row.excerpt_zh),
-  }));
+function recencyFactor(publishedAt: string, now: number) {
+  const ageDays = Math.max(0, (now - Date.parse(publishedAt)) / 86_400_000);
+  return 1 + RECENCY_BOOST * Math.pow(0.5, ageDays / RECENCY_HALF_LIFE_DAYS);
 }
 
-function loadDenseRows(client: HybridSemanticClient): StoredEmbeddingChunk[] {
-  const identity = client.config.embedding;
-  const rows = getDb()
-    .prepare(
-      `select chunks.article_id,
-              chunks.model_id,
-              chunks.model_revision,
-              chunks.dimension,
-              chunks.chunk_index,
-              chunks.language,
-              chunks.content,
-              chunks.embedding,
-              coalesce(articles.published_at, articles.updated_at) as published_at
-       from article_embedding_chunks as chunks
-       join articles on articles.id = chunks.article_id
-                    and articles.published_revision_id = chunks.revision_id
-       where chunks.model_id = ?
-         and chunks.model_revision = ?
-         and chunks.dimension = ?
-         and chunks.language in ('metadata', 'zh')
-       order by chunks.article_id, chunks.chunk_index`,
-    )
-    .all(identity.modelId, identity.modelRevision, identity.dimension) as DenseChunkRow[];
-  return rows.map((row) => ({
-    articleId: row.article_id,
-    modelId: row.model_id,
-    modelRevision: row.model_revision,
-    dimension: row.dimension,
-    chunkIndex: row.chunk_index,
-    language: row.language,
-    content: row.content,
-    embedding: row.embedding,
-    publishedAt: row.published_at,
-  }));
+// bm25() is negative: lower is better. Articles whose title contains the whole
+// query come first, then the weighted score nudged by recency.
+function rankCandidates(rows: RankedRow[], parsed: ParsedSearchQuery): RankedCandidate[] {
+  const now = Date.now();
+  const text = parsed.text.replace(/\s+/g, " ").trim();
+  const needles = text ? [text, ...synonymsOf(text)].map((value) => value.toLowerCase()) : [];
+  return rows
+    .map((row) => ({
+      id: row.id,
+      titleHit: [row.title_zh, row.title_en ?? ""].some((title) =>
+        needles.some((needle) => title.toLowerCase().includes(needle)),
+      ),
+      score: row.score * recencyFactor(row.published_at, now),
+      publishedAt: row.published_at,
+    }))
+    .sort(
+      (a, b) =>
+        Number(b.titleHit) - Number(a.titleHit) ||
+        a.score - b.score ||
+        b.publishedAt.localeCompare(a.publishedAt) ||
+        b.id - a.id,
+    );
 }
 
-function loadPublishedArticlesById(ids: readonly number[]) {
-  if (ids.length === 0) return new Map<number, Article>();
+function loadPublishedArticles(ids: readonly number[]) {
+  if (ids.length === 0) return [];
   const rows = getDb()
     .prepare(
       `select ${articleSelectColumns("a", "r")}
@@ -358,165 +187,162 @@ function loadPublishedArticlesById(ids: readonly number[]) {
        where a.id in (${ids.map(() => "?").join(", ")})`,
     )
     .all(...ids) as ArticleRow[];
-  return new Map(mapArticleRows(rows).map((article) => [article.id, article]));
+  const byId = new Map(mapArticleRows(rows).map((article) => [article.id, article]));
+  return ids.map((id) => byId.get(id)).filter((article): article is Article => Boolean(article));
 }
 
-
-function fallbackLog(stage: "embed" | "dense" | "rerank", error?: unknown) {
-  console.warn("Semantic search fallback", {
-    stage,
-    reason: error instanceof SemanticServiceError ? error.reason : error instanceof Error ? error.name : error ? "unknown" : "unavailable",
-  });
+function corpusKey() {
+  const row = getDb()
+    .prepare(
+      `select count(*) as count, coalesce(max(updated_at), '') as updated, coalesce(sum(published_revision_id), 0) as revisions
+       from articles where published_revision_id is not null`,
+    )
+    .get() as { count: number; updated: string; revisions: number };
+  return `${row.count}:${row.updated}:${row.revisions}`;
 }
 
-export async function searchArticleResultsHybrid(
+function* corpusText() {
+  const rows = getDb()
+    .prepare(
+      `select r.title_zh, r.title_en, r.excerpt_zh, r.excerpt_en, r.body_zh_path, r.body_en_path,
+              (select group_concat(t.name, ' ') from article_revision_tags as rt join tags as t on t.id = rt.tag_id
+               where rt.revision_id = r.id) as tags
+       from articles as a join article_revisions as r on r.id = a.published_revision_id`,
+    )
+    .all() as Array<Record<string, string | null>>;
+  for (const row of rows) {
+    yield [row.title_zh, row.title_en, row.excerpt_zh, row.excerpt_en, row.tags].filter(Boolean).join(" ");
+    for (const bodyPath of [row.body_zh_path, row.body_en_path]) {
+      if (!bodyPath) continue;
+      try {
+        yield readMarkdownBody(bodyPath);
+      } catch {
+        // A missing body only costs suggestions, never the search itself.
+      }
+    }
+  }
+}
+
+function filterTokens(parsed: ParsedSearchQuery) {
+  return [...parsed.filters.categories.map((category) => `cat:${category}`), ...parsed.filters.tags.map((tag) => `tag:${tag}`)];
+}
+
+function findSuggestion(parsed: ParsedSearchQuery) {
+  if (!parsed.text) return null;
+  const corrected = suggestQuery(parsed.text, cachedVocabulary(corpusKey(), corpusText));
+  if (!corrected) return null;
+  const suggestion = [...filterTokens(parsed), corrected].join(" ");
+  const reparsed = parseSearchQuery(suggestion);
+  const hasResults = planSearchTiers(reparsed).some((plan) => rankedRows(plan.expression, reparsed.filters).length > 0);
+  return hasResults ? suggestion : null;
+}
+
+export function searchArticleResults(
   query: string,
-  options: {
-    page?: number;
-    pageSize?: number;
-    locale?: Locale;
-    client?: HybridSemanticClient | null;
-    rerankEnabled?: boolean;
-    onTrace?: (trace: HybridSearchTrace) => void;
-  } = {},
-): Promise<SearchArticleResultsPage> {
-  const normalized = normalizeSearchQuery(query);
+  options: { page?: number; pageSize?: number; locale?: Locale } = {},
+): SearchArticleResultsPage {
+  const parsed = parseSearchQuery(query);
   const pageSize = Math.max(1, Math.floor(options.pageSize ?? SEARCH_PAGE_SIZE));
-  if (!normalized) return emptySearchPage(normalized, pageSize);
-  const ftsQuery = buildFtsQuery(normalized);
-  if (!ftsQuery) return emptySearchPage(normalized, pageSize);
+  const hasFilters = parsed.filters.categories.length > 0 || parsed.filters.tags.length > 0;
+  if (parsed.terms.length === 0 && !hasFilters) return emptySearchPage(parsed.query, pageSize);
 
-  const client = resolveSemanticClient(options.client);
-  if (!client) return searchArticleResults(normalized, options);
-  const denseRows = loadDenseRows(client);
-  if (denseRows.length === 0) return searchArticleResults(normalized, options);
-
-  let queryVector: Float32Array;
-  try {
-    const embedded = await client.embed("query", [normalized]);
-    queryVector = embedded.vectors[0]!;
-  } catch (error) {
-    fallbackLog("embed", error);
-    return searchArticleResults(normalized, options);
-  }
-
-  const allFtsCandidates = searchFtsCandidates(ftsQuery);
-  const ftsCandidates = allFtsCandidates.slice(0, HYBRID_RETRIEVAL_LIMIT);
-  const densePublishedAt = new Map(denseRows.map((row) => [row.articleId, row.publishedAt]));
-  const denseRanking = rankDenseArticleChunks(denseRows, queryVector, client.config.embedding, HYBRID_RETRIEVAL_LIMIT);
-  if (denseRanking.candidates.length === 0) {
-    fallbackLog("dense");
-    return searchArticleResults(normalized, options);
-  }
-  if (denseRanking.skippedRows > 0) {
-    console.warn("Semantic search skipped vector rows", { count: denseRanking.skippedRows });
-  }
-  const denseCandidates = denseRanking.candidates.map((candidate) => ({
-    ...candidate,
-    publishedAt: densePublishedAt.get(candidate.articleId) ?? null,
-  }));
-  let fused = reciprocalRankFusion(ftsCandidates, denseCandidates, 60);
-  const articles = loadPublishedArticlesById([
-    ...new Set([...fused.map((candidate) => candidate.articleId), ...allFtsCandidates.map((candidate) => candidate.articleId)]),
-  ]);
-  fused = fused.filter((candidate) => articles.has(candidate.articleId));
-
-  const rerankEnabled = options.rerankEnabled ?? process.env.SEMANTIC_RERANK_ENABLED === "1";
-  if (rerankEnabled && fused.length > 0) {
-    const head = fused.slice(0, HYBRID_FUSED_RESULT_LIMIT);
-    try {
-      const rerankScores = await client.rerank(
-        normalized,
-        head.map((candidate) => {
-          const article = articles.get(candidate.articleId)!;
-          const passageParts = [
-            article.titleZh,
-            article.excerptZh,
-            candidate.dense?.content ?? "",
-            candidate.fts?.excerptParts.map((part) => part.text).join("") ?? "",
-          ].filter(Boolean);
-          return { id: `article:${candidate.articleId}`, text: [...new Set(passageParts)].join("\n") };
-        }),
-      );
-      const byArticleId = new Map(
-        rerankScores.map((score) => [Number(score.id.replace(/^article:/, "")), score.score]),
-      );
-      fused = applyRerankerScores(fused, byArticleId, HYBRID_FUSED_RESULT_LIMIT);
-    } catch (error) {
-      fallbackLog("rerank", error);
+  let ranked: RankedCandidate[] = [];
+  let match: SearchMatchTier | null = null;
+  let highlightTerms: string[] = [];
+  if (parsed.terms.length === 0) {
+    ranked = rankCandidates(rankedRows(null, parsed.filters), parsed);
+  } else {
+    // Exact matches first, then articles that only have every word somewhere
+    // (another order, split across sentences). Any-word matches are a last
+    // resort, shown only when neither finds anything.
+    const plans = planSearchTiers(parsed);
+    const exact = plans.find((plan) => plan.tier === "exact");
+    const allWords = plans.find((plan) => plan.tier === "all-words");
+    const partial = plans.find((plan) => plan.tier === "partial");
+    const seen = new Set<number>();
+    for (const plan of [exact, allWords]) {
+      if (!plan) continue;
+      const rows = rankedRows(plan.expression, parsed.filters).filter((row) => !seen.has(row.id));
+      if (rows.length === 0) continue;
+      rows.forEach((row) => seen.add(row.id));
+      ranked.push(...rankCandidates(rows, parsed));
+      match ??= plan.tier;
+      highlightTerms.push(...plan.highlightTerms);
+    }
+    if (ranked.length === 0 && partial) {
+      ranked = rankCandidates(rankedRows(partial.expression, parsed.filters), parsed);
+      if (ranked.length > 0) {
+        match = "partial";
+        highlightTerms = partial.highlightTerms;
+      }
     }
   }
 
-  const fusedHead = fused.slice(0, HYBRID_FUSED_RESULT_LIMIT);
-  const fusedHeadArticleIds = new Set(fusedHead.map((candidate) => candidate.articleId));
-  // FTS tail beyond the fused head, kept in original FTS order. The RRF-shaped
-  // score/rank fields only feed the benchmark trace, not the result ordering.
-  const remainingFtsCandidates = allFtsCandidates
-    .map((candidate, index) => ({
-      articleId: candidate.articleId,
-      score: 1 / (60 + index + 1),
-      ftsRank: index + 1,
-      denseRank: null,
-      fts: candidate,
-      dense: null,
-    }))
-    .filter((candidate) => !fusedHeadArticleIds.has(candidate.articleId));
-  fused = [...fusedHead, ...remainingFtsCandidates];
+  if (ranked.length === 0) return emptySearchPage(parsed.query, pageSize, findSuggestion(parsed));
 
-  options.onTrace?.({
-    fts: ftsCandidates.map((candidate, index) => ({
-      articleId: candidate.articleId,
-      rank: index + 1,
-      score: candidate.score,
-    })),
-    dense: denseCandidates.map((candidate, index) => ({
-      articleId: candidate.articleId,
-      rank: index + 1,
-      cosineScore: candidate.score,
-      chunkIndex: candidate.chunkIndex,
-    })),
-    final: fused.map((candidate, index) => ({
-      articleId: candidate.articleId,
-      rank: index + 1,
-      rrfScore: candidate.score,
-      ftsRank: candidate.ftsRank,
-      denseRank: candidate.denseRank,
-      rerankerScore:
-        "rerankerScore" in candidate && typeof candidate.rerankerScore === "number" ? candidate.rerankerScore : null,
-    })),
-  });
-
-  const total = fused.length;
-  if (total === 0) return emptySearchPage(normalized, pageSize);
-  const window = pageWindow(total, options.page, pageSize);
+  const window = pageWindow(ranked.length, options.page, pageSize);
   const { offset, ...pageInfo } = window;
-  const pageCandidates = fused.slice(offset, offset + window.pageSize);
+  const articles = loadPublishedArticles(ranked.slice(offset, offset + window.pageSize).map((candidate) => candidate.id));
+  const locale = options.locale ?? "zh";
   return {
-    query: normalized,
+    query: parsed.query,
     ...pageInfo,
-    results: pageCandidates.map((candidate) => {
-      const article = articles.get(candidate.articleId)!;
-      return {
-        article,
-        excerptParts: !candidate.fts && candidate.dense && articleDisplay(article, options.locale ?? "zh").locale === "zh"
-          ? [{ text: plainExcerpt(candidate.dense.content), highlighted: false }]
-          : localizedExcerpt(article, normalized, options.locale ?? "zh"),
-      };
-    }),
+    results: articles.map((article) => ({ article, excerptParts: localizedExcerpt(article, highlightTerms, locale) })),
+    match,
+    suggestion: null,
   };
 }
 
-export function localizedExcerpt(article: Article, query: string, locale: Locale): SearchHighlightPart[] {
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Porter stemming lets "searching" match "searched"; highlight the shared stem
+// and whatever word continues it, so the excerpt shows why it matched.
+function highlightPattern(term: string) {
+  const trimmed = term.trim();
+  if (/^[\p{Script=Latin}]{5,}$/u.test(trimmed)) {
+    const stem = trimmed.replace(/(?:ing|ed|es|s|ly|ation|ations)$/iu, "");
+    if (stem.length >= 4) return `${escapeRegExp(stem)}[\\p{L}\\p{N}]*`;
+  }
+  return escapeRegExp(trimmed).replace(/\s+/g, "\\s*");
+}
+
+// Pick the 240-character window holding the most distinct matched terms
+// (then the most matches), instead of whichever match happens to come first.
+function densestWindowStart(text: string, pattern: RegExp, termPatterns: RegExp[]) {
+  const matches = [...text.matchAll(pattern)].map((found) => ({
+    index: found.index,
+    term: termPatterns.findIndex((termPattern) => termPattern.test(found[0])),
+  }));
+  if (matches.length === 0) return 0;
+  let best = { start: matches[0]!.index, distinct: 0, count: 0 };
+  for (let i = 0; i < matches.length; i += 1) {
+    const start = matches[i]!.index;
+    const inside = matches.filter((match) => match.index >= start && match.index < start + EXCERPT_LENGTH - EXCERPT_LEAD);
+    const distinct = new Set(inside.map((match) => match.term)).size;
+    if (distinct > best.distinct || (distinct === best.distinct && inside.length > best.count)) {
+      best = { start, distinct, count: inside.length };
+    }
+  }
+  return Math.max(0, best.start - EXCERPT_LEAD);
+}
+
+export function localizedExcerpt(article: Article, terms: readonly string[], locale: Locale): SearchHighlightPart[] {
   const display = articleDisplay(article, locale);
   const bodyPath = display.locale === "en" ? article.bodyEnPath : article.bodyZhPath;
   const body = display.body || (bodyPath ? readMarkdownBody(bodyPath) : "");
   const text = plainExcerpt(`${display.excerpt} ${body}`, Number.MAX_SAFE_INTEGER);
-  const terms = [...new Set(normalizeSearchQuery(query).split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
-  const first = terms.map((term) => text.toLowerCase().indexOf(term.toLowerCase())).filter((index) => index >= 0).sort((a, b) => a - b)[0];
-  const start = first === undefined ? 0 : Math.max(0, first - 65);
-  const excerpt = `${start ? "…" : ""}${text.slice(start, start + 240)}${text.length > start + 240 ? "…" : ""}`;
-  if (!terms.length) return [{ text: excerpt, highlighted: false }];
-  const escaped = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const pattern = new RegExp(`(${escaped.join("|")})`, "giu");
-  return excerpt.split(pattern).filter(Boolean).map((part) => ({ text: part, highlighted: terms.some((term) => term.toLowerCase() === part.toLowerCase()) }));
+  const unique = [...new Set(terms.map((term) => term.trim()).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const sources = unique.map(highlightPattern);
+  const pattern = sources.length ? new RegExp(`(${sources.join("|")})`, "giu") : null;
+
+  const start = pattern ? densestWindowStart(text, pattern, sources.map((source) => new RegExp(`^(?:${source})$`, "iu"))) : 0;
+  const excerpt = `${start ? "…" : ""}${text.slice(start, start + EXCERPT_LENGTH)}${text.length > start + EXCERPT_LENGTH ? "…" : ""}`;
+  if (!pattern) return [{ text: excerpt, highlighted: false }];
+  // split() with one capture group puts the matches at odd indexes.
+  return excerpt
+    .split(pattern)
+    .map((part, index) => ({ text: part, highlighted: index % 2 === 1 }))
+    .filter((part) => part.text.length > 0);
 }
