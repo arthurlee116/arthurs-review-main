@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { expect, test } from "./fixtures";
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3100";
@@ -171,7 +172,7 @@ test("production runtime exposes health, immutable version metadata, and product
   expect(await version.json()).toEqual({
     commit: process.env.E2E_EXPECTED_COMMIT ?? "development",
     digest: process.env.E2E_EXPECTED_DIGEST ?? "development",
-    schemaVersion: 13,
+    schemaVersion: fs.readdirSync("src/lib/db/migrations").filter((name) => /^\d{3}_.+\.sql$/.test(name)).length,
   });
 
   await page.goto("/zh");
