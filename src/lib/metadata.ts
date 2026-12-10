@@ -12,14 +12,16 @@ const siteName = "Arthur's Review";
 export function socialImageUrl(title: string, kicker = siteName) {
   return absoluteUrl(`/og?${new URLSearchParams({ title, kicker })}`);
 }
-export function publicPageMetadata({ title, description, path, imagePath, kicker, type = "website", locale = "zh", canonicalLocale = locale, hasEnglish = true }: {
+export function publicPageMetadata({ title, description, path, imagePath, kicker, type = "website", locale = "zh", canonicalLocale = locale, hasEnglish = true, indexable = false }: {
   title: string; description?: string; path: string; imagePath?: string | null; kicker?: string; type?: "website" | "article"; locale?: Locale; canonicalLocale?: Locale; hasEnglish?: boolean;
+  /** Opt a non-article page (home, about) into search indexing; navigation pages stay noindex. */
+  indexable?: boolean;
 }): Metadata {
   const url = absoluteUrl(localizedPath(path, canonicalLocale));
   const image = imagePath ? absoluteUrl(uploadPublicPath(imagePath)) : socialImageUrl(title, kicker);
   const text = description || dictionary(locale).siteDescription;
   return { title, description: text,
-    robots: { index: type === "article" && locale === canonicalLocale, follow: true },
+    robots: { index: (type === "article" || indexable) && locale === canonicalLocale, follow: true },
     alternates: { canonical: url, languages: { "zh-CN": absoluteUrl(localizedPath(path, "zh")), ...(hasEnglish ? { en: absoluteUrl(localizedPath(path, "en")) } : {}) }, types: { "application/rss+xml": absoluteUrl(localizedPath("/feed.xml", locale)) } },
     openGraph: { title, description: text, url, siteName, type, locale: canonicalLocale === "zh" ? "zh_CN" : "en_GB", images: [{ url: image, alt: title }] },
     twitter: { card: "summary_large_image", title, description: text, images: [{ url: image, alt: title }] },

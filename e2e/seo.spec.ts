@@ -32,9 +32,22 @@ test("article canonicals and indexing rules arrive in the HTML head for Google c
   }
 });
 
+test("home and about pages are indexable in both locales", async ({ request }) => {
+  for (const locale of ["zh", "en"]) {
+    for (const path of ["", "/about"]) {
+      const response = await request.get(`/${locale}${path}`, { headers: { "user-agent": "Googlebot/2.1" } });
+      expect(response.ok()).toBe(true);
+      const head = (await response.text()).split("</head>")[0]!;
+      expect(head).toContain('<meta name="robots" content="index, follow"');
+      expect(head).not.toContain("noindex");
+      expect(head).toMatch(new RegExp(`<link rel="canonical" href="[^"]*/${locale}${path}"`));
+    }
+  }
+});
+
 test("navigation pages stay crawlable but are excluded from search and the sitemap", async ({ request }) => {
   for (const locale of ["zh", "en"]) {
-    for (const path of ["", "/recommended", "/commentary", "/society", "/misc", "/life", "/archive?page=2", "/proofs", "/about", "/search?q=city"]) {
+    for (const path of ["/recommended", "/commentary", "/society", "/misc", "/life", "/archive?page=2", "/proofs", "/search?q=city"]) {
       const response = await request.get(`/${locale}${path}`, { headers: { "user-agent": "Googlebot/2.1" } });
       expect(response.ok()).toBe(true);
       const head = (await response.text()).split("</head>")[0]!;
@@ -46,7 +59,7 @@ test("navigation pages stay crawlable but are excluded from search and the sitem
   const locations = [...(await sitemap.text()).matchAll(/<loc>(.*?)<\/loc>/g)].map((match) => match[1]!);
   expect(locations.length).toBeGreaterThan(0);
   for (const url of locations) {
-    expect(new URL(url).pathname).toMatch(/^\/(zh|en)\/(commentary|society|misc|life)\/[^/]+$/);
+    expect(new URL(url).pathname).toMatch(/^\/(zh|en)(\/about|\/(commentary|society|misc|life)\/[^/]+)?$/);
   }
   expect(locations.some((url) => url.endsWith("/zh/commentary/short-note"))).toBe(true);
   expect(locations.some((url) => url.endsWith("/en/commentary/short-note"))).toBe(false);

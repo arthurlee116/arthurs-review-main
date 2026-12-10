@@ -16,6 +16,7 @@ export async function generateMetadata() {
     title: dictionary(locale).about,
     description: locale === "zh" ? settings.aboutZh : settings.about,
     path: "/about",
+    indexable: true,
   });
 }
 

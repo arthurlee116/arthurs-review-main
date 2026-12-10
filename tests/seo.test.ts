@@ -118,11 +118,24 @@ describe("SEO and discovery metadata", () => {
   it("keeps navigation pages crawlable without indexing them", async () => {
     const { publicPageMetadata, categoryMetadata } = await import("@/lib/metadata");
     const layout = await import("@/app/[locale]/layout");
-    for (const path of ["/", "/recommended", "/archive", "/proofs", "/about", "/search"]) {
+    for (const path of ["/recommended", "/archive", "/proofs", "/search"]) {
       expect(publicPageMetadata({ title: "Navigation", path }).robots).toEqual({ index: false, follow: true });
     }
     expect(categoryMetadata("life").robots).toEqual({ index: false, follow: true });
+    // The layout default stays noindex so a page that forgets its own metadata is never indexed by accident.
     expect((await layout.generateMetadata()).robots).toEqual({ index: false, follow: true });
+  });
+
+  it("indexes the home and about pages in both locales", async () => {
+    const { migrate } = await import("@/lib/db/migrate");
+    const home = await import("@/app/[locale]/page");
+    const about = await import("@/app/[locale]/about/page");
+    migrate();
+    expect((await home.generateMetadata()).robots).toEqual({ index: true, follow: true });
+    expect((await about.generateMetadata()).robots).toEqual({ index: true, follow: true });
+    const { publicPageMetadata } = await import("@/lib/metadata");
+    expect(publicPageMetadata({ title: "About", path: "/about", locale: "en", indexable: true }).robots).toEqual({ index: true, follow: true });
+    expect(publicPageMetadata({ title: "About", path: "/about", locale: "en", canonicalLocale: "zh", indexable: true }).robots).toEqual({ index: false, follow: true });
   });
 
   it("lists only published articles and their complete translations in the sitemap", async () => {
@@ -136,10 +149,18 @@ describe("SEO and discovery metadata", () => {
 
     const entries = await sitemap.default();
     expect(entries.map((entry) => entry.url).sort()).toEqual([
+      "https://blog.leesaitool.com/en",
+      "https://blog.leesaitool.com/en/about",
       "https://blog.leesaitool.com/en/commentary/bilingual",
+      "https://blog.leesaitool.com/zh",
+      "https://blog.leesaitool.com/zh/about",
       "https://blog.leesaitool.com/zh/commentary/bilingual",
       "https://blog.leesaitool.com/zh/life/chinese-only",
     ]);
+    expect(entries.find((entry) => entry.url.endsWith("/zh/about"))?.alternates?.languages).toEqual({
+      "zh-CN": "https://blog.leesaitool.com/zh/about",
+      en: "https://blog.leesaitool.com/en/about",
+    });
     expect(entries.find((entry) => entry.url.endsWith("/zh/life/chinese-only"))?.alternates?.languages).toEqual({
       "zh-CN": "https://blog.leesaitool.com/zh/life/chinese-only",
     });

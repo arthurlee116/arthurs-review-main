@@ -15,6 +15,7 @@ export async function generateMetadata() {
     title: "Arthur's Review",
     description: dictionary(locale).siteDescription,
     path: "/",
+    indexable: true,
   });
 }
 
