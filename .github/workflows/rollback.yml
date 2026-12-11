@@ -36,6 +36,8 @@ jobs:
           audience: ${{ vars.TS_AUDIENCE }}
           tags: tag:ci
           ping: 100.111.28.8
+          # >=1.106 for the post-quantum (ML-KEM-768) handshake; the action defaults to 1.104.
+          version: "1.106.4"
 
       - name: Prepare SSH
         env:
