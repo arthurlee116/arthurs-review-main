@@ -25,7 +25,22 @@ updates:
       - dependency-name: node
         update-types: ["version-update:semver-major"]
 
+  # Manages the digest-pinned Caddy image in deploy/docker-compose.yml.
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: daily
+
+  # Manages opentimestamps-client in docker/requirements.txt.
+  - package-ecosystem: pip
+    directory: /docker
+    schedule:
+      interval: daily
+
   # Not auto-merged: the workflow token may not change workflow files.
+  # Note: Dependabot cannot update packageManager (pnpm), inline Dockerfile pins
+  # (corepack, libvips tarball/sha256), or action `with: version` inputs (tailscale).
+  # tailwindcss is already covered by the npm ecosystem above.
   - package-ecosystem: github-actions
     directory: /
     schedule:

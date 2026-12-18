@@ -386,12 +386,9 @@ staging_compose config
     expect(caddySection).toContain('- "127.0.0.1:8444:443"');
     expect(caddySection).not.toContain("/udp");
     expect(caddySection).toContain(
-      "caddy:2.11.6-alpine@sha256:c776e0c6413b544d0459665e54ec7b8b2a15000c0cbee8b254da0067b1d184ff",
+      "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
     );
-    expect(caddySection).toContain("CADDY_VERSION: v2.11.7");
-    expect(caddySection).toContain("source: /opt/arthurs-review-runtime/caddy/2.11.7/caddy");
-    expect(caddySection).toContain("target: /usr/bin/caddy");
-    expect(caddySection).toContain("create_host_path: false");
+    expect(caddySection).not.toContain("/opt/arthurs-review-runtime/caddy");
     expect(haproxy).toContain("bind *:80");
     expect(haproxy).toContain("bind *:443");
     expect(haproxy).toContain("acl sni_blog req.ssl_sni -i blog.leesaitool.com");
@@ -612,9 +609,11 @@ validate_topology
     const base = fs.readFileSync("docker/base.Dockerfile", "utf8");
     const runner = dockerfile.slice(dockerfile.indexOf(" AS runner"));
 
-    expect(base.match(/corepack install --global pnpm@10\.28\.1/g)).toHaveLength(1); // runtime target; build extends it
+    expect(base.match(/corepack install --global pnpm@12\.30\.1/g)).toHaveLength(1); // runtime target; build extends it
+    expect(base).toContain("pnpm --version");
     expect(dockerfile).not.toContain("corepack install");
     expect(runner).toContain("ENV COREPACK_ENABLE_NETWORK=0");
+    expect(runner).toContain("ENV pnpm_config_verify_deps_before_run=false");
     expect(workflow).not.toContain("pnpm install");
   });
 
@@ -654,6 +653,7 @@ validate_topology
     expect(fs.existsSync(".github/workflows/ci.yml")).toBe(false);
 
     expect(tags).toContain("docker/base.Dockerfile");
+    expect(tags).toContain("docker/requirements.txt");
     expect(dockerfile).toContain("FROM ${BASE_IMAGE}:base-build-${BASE_TAG} AS deps");
     expect(dockerfile).toContain("FROM ${BASE_IMAGE}:base-runtime-${BASE_TAG} AS runner");
     // Dependabot moves the pin, so assert its shape: one digest-pinned Node 26 image for all stages.
@@ -707,7 +707,7 @@ validate_topology
   it("installs Corepack explicitly because Node 26 no longer bundles it", () => {
     const base = fs.readFileSync("docker/base.Dockerfile", "utf8");
 
-    expect(base.match(/npm install --global corepack@0\.35\.0/g)).toHaveLength(1);
+    expect(base.match(/npm install --global corepack@0\.37\.0/g)).toHaveLength(1);
     expect(base.match(/corepack enable/g)).toHaveLength(1);
   });
 

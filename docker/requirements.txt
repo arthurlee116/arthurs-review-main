@@ -1,0 +1,2 @@
+# Managed by Dependabot (pip ecosystem, directory: /docker).
+opentimestamps-client==0.8.0

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Print the content-hash tag for the image that changes rarely, so CI and
 # scripts/verify-local.sh can reuse it instead of rebuilding:
-#   BASE_TAG      docker/base.Dockerfile
+#   BASE_TAG      docker/base.Dockerfile + docker/requirements.txt
 # Usage: eval "$(scripts/image-tags.sh)"
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,4 +18,4 @@ hash_files() {
   done | digest
 }
 
-printf 'BASE_TAG=%s\n' "$(hash_files docker/base.Dockerfile)"
+printf 'BASE_TAG=%s\n' "$(hash_files docker/base.Dockerfile docker/requirements.txt)"

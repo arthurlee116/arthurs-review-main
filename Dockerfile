@@ -47,6 +47,7 @@ ENV CI=true
 ENV NODE_ENV=production
 ENV OTS_CLI_PATH=/opt/opentimestamps/bin/ots
 ENV COREPACK_ENABLE_NETWORK=0
+ENV pnpm_config_verify_deps_before_run=false
 # Least volatile first: dependencies, then config/assets, then source, then the build.
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY package.json pnpm-lock.yaml next.config.ts tsconfig.json ./

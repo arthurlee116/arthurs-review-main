@@ -32,7 +32,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 **Arthur's Review** — a single-user Next.js 16 publication app. Public content is read from SQLite metadata + Markdown body files under `DATA_DIR`; editing happens in the private `/studio` backend.
 
-- **Runtime**: Node 26 (`.nvmrc` / `.node-version`), pnpm 10.28.1
+- **Runtime**: Node 26 (`.nvmrc` / `.node-version`), pnpm 12.30.1
 - **Framework**: Next.js 16 (exact pin in `package.json`), React 19, React Compiler on, typed routes, native TS CLI (`experimental.useTypeScriptCli`)
 - **Database**: better-sqlite3, migrations in `src/lib/db/migrations/` (numbered SQL, schema version = file count)
 - **Search**: SQLite FTS5 only (porter tokenizer, weighted bm25), in-process. exact-phrase hits, then all-words-in-any-order hits; any-word matches only when both are empty; synonyms in `src/lib/search/synonyms.ts`; `cat:`/`tag:` filters; Latin spelling suggestions. The old semantic sidecar was retired in migration 014.
