@@ -24,7 +24,7 @@ jobs:
 
     steps:
       - name: Checkout current deployment tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Join tailnet
         # CI reaches the VPS only over Tailscale (public :22 is closed). Workload identity
