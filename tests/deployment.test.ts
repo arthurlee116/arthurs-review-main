@@ -493,6 +493,17 @@ validate_topology
     expect(caddy).not.toContain("trusted_proxies");
   });
 
+  it("redirects the bare domain and www to the blog", () => {
+    const caddy = fs.readFileSync("deploy/Caddyfile", "utf8");
+    const haproxy = fs.readFileSync("deploy/haproxy.cfg", "utf8");
+
+    expect(haproxy).toContain("acl sni_apex req.ssl_sni -i leesaitool.com www.leesaitool.com");
+    expect(haproxy).toContain("use_backend caddy_https if sni_apex");
+    expect(caddy).toContain(
+      "leesaitool.com, www.leesaitool.com {\n  redir https://blog.leesaitool.com{uri} permanent\n}",
+    );
+  });
+
   it("requires this Mac's trusted client certificate for every Studio route", () => {
     const caddy = fs.readFileSync("deploy/Caddyfile", "utf8");
     const compose = fs.readFileSync("deploy/docker-compose.yml", "utf8");

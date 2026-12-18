@@ -19,6 +19,10 @@
   }
 }
 
+leesaitool.com, www.leesaitool.com {
+  redir https://blog.leesaitool.com{uri} permanent
+}
+
 blog.leesaitool.com {
   encode zstd gzip
   log {
