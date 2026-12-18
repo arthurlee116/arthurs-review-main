@@ -93,7 +93,7 @@ pnpm proof:replay <id> # advance one stuck proof (ots+wayback) to done; --list t
 
 ### Verification order
 
-`pnpm lint` → `pnpm test` → `pnpm build`. **CI runs no tests** — `pnpm verify` (`scripts/verify-local.sh`, also the `.githooks/pre-push` gate for `main`) runs lint + vitest in parallel with Apple `container` image builds, then starts app + worker from the production image and runs Playwright against it. `--skip-e2e` for the fast half, `--keep` to leave the stack up, `SKIP_VERIFY=1 git push` to bypass. The worker runs inside the app container because each Apple container is its own VM and SQLite locking does not work across VMs.
+`pnpm lint` → `pnpm test` → `pnpm build`. **The deploy workflow runs no tests** (only Dependabot/other PRs are tested, by `dependencies.yml`, which auto-merges Dependabot minor/patch updates and dispatches the deploy) — `pnpm verify` (`scripts/verify-local.sh`, also the `.githooks/pre-push` gate for `main`) runs lint + vitest in parallel with Apple `container` image builds, then starts app + worker from the production image and runs Playwright against it. `--skip-e2e` for the fast half, `--keep` to leave the stack up, `SKIP_VERIFY=1 git push` to bypass. The worker runs inside the app container because each Apple container is its own VM and SQLite locking does not work across VMs.
 
 ### Changes land with their check attached
 

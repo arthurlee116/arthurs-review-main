@@ -44,6 +44,28 @@ ANALYTICS_TOKEN="00000000000000000000000000000000"
 LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/arthurs-review-verify.XXXXXX")"
 eval "$(scripts/image-tags.sh)"
 
+# CI runners have Docker, not Apple `container`. Same commands, minus the flags
+# that only size Apple's builder VM.
+if ! command -v container >/dev/null 2>&1; then
+  container() {
+    case "$1" in
+      system) return 0 ;;
+      build)
+        local args=()
+        shift
+        while (($#)); do
+          case "$1" in
+            --dns | -c | -m | --progress) shift 2 ;;
+            *) args+=("$1"); shift ;;
+          esac
+        done
+        docker build "${args[@]}"
+        ;;
+      *) docker "$@" ;;
+    esac
+  }
+fi
+
 started_at=$SECONDS
 step() { printf '\n\033[1m▶ %s\033[0m (+%ss)\n' "$*" "$((SECONDS - started_at))"; }
 

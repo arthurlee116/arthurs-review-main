@@ -1,0 +1,32 @@
+# Versions stay pinned (lockfile, image digest); Dependabot raises the pins.
+# .github/workflows/dependencies.yml tests each PR and merges minor/patch ones.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: daily
+    # Skip releases younger than this: hijacked packages are usually pulled within days.
+    cooldown:
+      default-days: 3
+    groups:
+      npm-minor:
+        update-types: [minor, patch]
+    ignore:
+      # Node stays on 26 (engines, .nvmrc); majors are a deliberate migration.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: daily
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+
+  # Not auto-merged: the workflow token may not change workflow files.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

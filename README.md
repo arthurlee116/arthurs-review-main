@@ -46,7 +46,7 @@ pnpm verify --skip-e2e
 pnpm test:e2e        # Playwright against `next dev` instead of the production image
 ```
 
-CI runs no tests. `pnpm verify` (`scripts/verify-local.sh`) is also the `.githooks/pre-push` hook for pushes to `main` (installed by `pnpm install`; bypass with `SKIP_VERIFY=1`). It needs Apple `container` on macOS.
+The deploy workflow runs no tests. Pull requests run the same gate in `dependencies.yml` (with Docker), and Dependabot minor/patch updates merge and deploy once it passes. `pnpm verify` (`scripts/verify-local.sh`) is also the `.githooks/pre-push` hook for pushes to `main` (installed by `pnpm install`; bypass with `SKIP_VERIFY=1`). It needs Apple `container` on macOS.
 
 ## Deployment
 

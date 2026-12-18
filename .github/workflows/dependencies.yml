@@ -1,0 +1,46 @@
+name: Dependencies
+
+# Runs the same gate as the pre-push hook on pull requests, since Dependabot
+# never goes through that hook. Minor and patch updates then merge and deploy.
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: scripts/verify-local.sh
+
+  automerge:
+    needs: verify
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@v3
+      - if: steps.meta.outputs.package-ecosystem != 'github_actions' && steps.meta.outputs.update-type != 'version-update:semver-major'
+        run: |
+          gh pr merge "${{ github.event.pull_request.number }}" --squash --match-head-commit "${{ github.event.pull_request.head.sha }}"
+          # A merge made with the workflow token does not trigger on:push.
+          gh workflow run deploy.yml --ref main

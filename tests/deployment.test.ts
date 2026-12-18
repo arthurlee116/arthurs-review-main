@@ -645,7 +645,10 @@ validate_topology
     expect(tags).toContain("docker/base.Dockerfile");
     expect(dockerfile).toContain("FROM ${BASE_IMAGE}:base-build-${BASE_TAG} AS deps");
     expect(dockerfile).toContain("FROM ${BASE_IMAGE}:base-runtime-${BASE_TAG} AS runner");
-    expect(base.match(/FROM node:26\.15\.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33/g)).toHaveLength(3);
+    // Dependabot moves the pin, so assert its shape: one digest-pinned Node 26 image for all stages.
+    const pins = base.match(/FROM node:26\.\d+\.\d+-alpine@sha256:[0-9a-f]{64}/g);
+    expect(pins).toHaveLength(3);
+    expect(new Set(pins).size).toBe(1);
   });
 
   it("keeps the production image slim and its dependency layer stable", () => {
