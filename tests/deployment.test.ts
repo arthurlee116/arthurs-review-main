@@ -614,7 +614,7 @@ validate_topology
 
     const base = fs.readFileSync("docker/base.Dockerfile", "utf8");
 
-    expect(base.match(/FROM node:26-alpine/g)).toHaveLength(3); // libvips, ots, runtime
+    expect(base.match(/FROM node:26\.\d+\.\d+-alpine/g)).toHaveLength(3); // libvips, ots, runtime
     expect(dockerfile).not.toMatch(/FROM node:/);
     expect(workflow).not.toContain("node-version");
     expect(packageJson.engines?.node).toBe(">=26 <27");
@@ -645,7 +645,7 @@ validate_topology
     expect(tags).toContain("docker/base.Dockerfile");
     expect(dockerfile).toContain("FROM ${BASE_IMAGE}:base-build-${BASE_TAG} AS deps");
     expect(dockerfile).toContain("FROM ${BASE_IMAGE}:base-runtime-${BASE_TAG} AS runner");
-    expect(base.match(/FROM node:26-alpine@sha256:e88a35be04478413b7c71c455cd9865de9b9360e1f43456be5951032d7ac1a66/g)).toHaveLength(3);
+    expect(base.match(/FROM node:26\.15\.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33/g)).toHaveLength(3);
   });
 
   it("keeps the production image slim and its dependency layer stable", () => {
