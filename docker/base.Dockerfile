@@ -11,7 +11,7 @@
 # links libde265 + dav1d, and swap it into sharp's vendored directory in the app
 # image. The rsvg loader stays enabled: next/og rasterizes its SVG through sharp,
 # and without rsvg every OG render fails with "unsupported image format".
-FROM node:26-alpine@sha256:e88a35be04478413b7c71c455cd9865de9b9360e1f43456be5951032d7ac1a66 AS libvips
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS libvips
 WORKDIR /build
 ENV VIPS_VERSION=8.18.4
 # Checksum-pinned source; ADD lets BuildKit fetch it (and retry) outside the RUN.
@@ -43,12 +43,12 @@ RUN apk add --no-cache \
   && meson install -C /build/out --strip
 
 # OpenTimestamps CLI in its own venv; only python3 is needed to run it later.
-FROM node:26-alpine@sha256:e88a35be04478413b7c71c455cd9865de9b9360e1f43456be5951032d7ac1a66 AS ots
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS ots
 RUN apk add --no-cache python3 py3-pip make g++ \
   && python3 -m venv /opt/opentimestamps \
   && /opt/opentimestamps/bin/pip install --no-cache-dir opentimestamps-client==0.7.2
 
-FROM node:26-alpine@sha256:e88a35be04478413b7c71c455cd9865de9b9360e1f43456be5951032d7ac1a66 AS runtime
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 # Keep pnpm outside /root: the app runs as the unprivileged `node` user, and with
 # COREPACK_ENABLE_NETWORK=0 a cache it cannot read means pnpm cannot start at all.
 ENV COREPACK_HOME=/usr/local/share/corepack
